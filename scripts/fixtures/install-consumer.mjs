@@ -168,6 +168,15 @@ for (const manifest of expected.packages) {
     console.log(`${manifest.name}: installed executable exits cleanly on stdin EOF`);
     continue;
   }
+  if (manifest.exports?.["./tui"] && !manifest.exports["."]) {
+    const entry = fileURLToPath(import.meta.resolve(`${manifest.name}/tui`));
+    assert((await realpath(entry)).startsWith(process.cwd() + "/"));
+    for (const name of Object.keys(manifest.peerDependencies)) {
+      await dependency(entry, name, await located(entry, name));
+    }
+    console.log(`${manifest.name}: installed TUI entrypoint and peer dependencies resolve`);
+    continue;
+  }
   const module = await import(manifest.name);
   const plugin = module.default;
   const entry = fileURLToPath(import.meta.resolve(manifest.name));

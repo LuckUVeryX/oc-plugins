@@ -1,0 +1,24 @@
+{
+  "name": "oc-watches",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Show active OpenCode event watches in the terminal UI",
+  "files": [
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    "./tui": "./src/tui.tsx"
+  },
+  "scripts": {
+    "typecheck": "bun --bun tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "2.4.1",
+    "@opencode/schema": "2.4.1",
+    "effect": "4.1.0"
+  },
+  "engines": {
+    "bun": ">=1.4.2"
+  }
+}
