@@ -67,6 +67,9 @@ Merge this into `~/.config/opencode/opencode.jsonc`:
 
 `location_idle_timeout: false` keeps OpenCode from ending long watches when a location goes idle.
 
+To see OpenCode watches in the terminal sidebar, install the optional
+[oc-watches TUI plugin](../oc-watches/README.md).
+
 ### Claude Code
 
 ```sh
