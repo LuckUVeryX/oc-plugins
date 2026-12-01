@@ -13,7 +13,7 @@ watches across projects on the connected server.
 Install the plugin to enable it in your terminal UI:
 
 ```sh
-opencode plugin add 'github:LuckUVeryX/oc-plugins#oc-watches-v0.1.0::path:packages/oc-watches'
+opencode plugin add 'github:LuckUVeryX/oc-plugins#main::path:packages/oc-watches'
 ```
 
 For a local checkout, run `bun install --frozen-lockfile` at the repository root

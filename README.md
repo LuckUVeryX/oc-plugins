@@ -20,7 +20,7 @@ opencode plugin add 'github:LuckUVeryX/oc-plugins#main::path:packages/oc-fallbac
 opencode plugin add 'github:LuckUVeryX/oc-plugins#main::path:packages/oc-idle'
 ```
 
-Replace `main` with a release tag to pin a version.
+Replace `main` with a Git commit SHA to pin a revision.
 See each package's README for its options.
 
 For a local checkout, run `bun install --frozen-lockfile` at the repository root.
