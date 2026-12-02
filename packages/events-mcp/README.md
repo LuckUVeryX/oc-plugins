@@ -128,16 +128,8 @@ The [reference](docs/reference.md) covers settings, client caveats, recipes, and
    bun run format
    ```
 
-2. Check that the package's trusted publisher on npm names this repository, the `publish-events-mcp.yml` workflow, and the `npm` environment, and allows staged publishing. A new trusted publisher expires unless it stages a release within 2 days.
+2. Check that the package's npm trusted publisher allows `npm publish` for this repository, the `publish-events-mcp.yml` workflow, and the `npm` environment.
 
-3. Push a `v<version>` tag on that commit. The workflow runs the checks and stages the package under `latest`.
-
-4. Inspect the staged release, then approve it with 2FA:
-
-   ```sh
-   npm stage list @luckuveryx/events-mcp
-   npm stage download <stage-id>
-   npm stage approve <stage-id>
-   ```
+3. Push a `v<version>` tag on that commit. The workflow checks the tag and runs the tests before publishing to `latest`.
 
 Clients on `@latest` get the release at their next restart. To roll back, publish a higher version. Moving `latest` back does not replace a hub that already runs a newer version.

@@ -33,6 +33,6 @@ jobs:
           fi
       - run: bun run check
       - run: bun run test:install
-      - name: Stage the package on npm
+      - name: Publish the package on npm
         working-directory: packages/events-mcp
-        run: npm stage publish
+        run: npm publish
