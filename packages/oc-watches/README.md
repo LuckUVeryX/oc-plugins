@@ -16,6 +16,8 @@ Install the plugin to enable it in your terminal UI:
 opencode plugin add 'github:LuckUVeryX/oc-plugins#main::path:packages/oc-watches'
 ```
 
+Replace `main` with a Git commit SHA to pin a revision.
+
 For a local checkout, run `bun install --frozen-lockfile` at the repository root
 and add the absolute path to `packages/oc-watches` to `plugins` in
 `~/.config/opencode/cli.json`.
@@ -38,3 +40,8 @@ OpenCode keeps running the automation after the view closes. The plugin also
 shows event automations backed by other MCP servers on the same OpenCode server.
 **Active** is the automation status. It does not indicate whether the event
 stream is currently connected.
+
+A slow refresh is retried before the list shows as unavailable. If OpenCode
+returns watches in a shape this version cannot read, the plugin stops
+refreshing, the sidebar points to `/watches`, and the dialog shows the error.
+Update the plugin to fix it.
