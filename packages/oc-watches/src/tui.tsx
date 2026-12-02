@@ -111,7 +111,7 @@ function WatchSidebar(props: { sessionID: string }) {
         </text>
         <Index each={rows()}>
           {(row) => (
-            <box flexDirection="row" alignItems="flex-start" gap={1}>
+            <box flexDirection="row" gap={1}>
               <text
                 fg={context.theme.text.base}
                 flexGrow={1}
