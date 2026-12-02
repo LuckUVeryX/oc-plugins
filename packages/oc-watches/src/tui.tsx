@@ -2,7 +2,7 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import { Automation } from "@opencode/schema/automation";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
-import { Duration, Effect, Fiber, Schedule, Schema } from "effect";
+import { Cause, Duration, Effect, Fiber, Schedule, Schema } from "effect";
 import {
   createEffect,
   createMemo,
@@ -36,7 +36,8 @@ type Watch = AutomationRow & {
 type WatchList =
   | { kind: "loading" }
   | { kind: "unavailable" }
-  | { kind: "ready"; watches: Watch[] };
+  | { kind: "ready"; watches: Watch[] }
+  | { kind: "incompatible"; detail: string };
 type Scope = "session" | "all";
 
 function isWatch(automation: AutomationRow): automation is Watch {
@@ -55,17 +56,22 @@ function useWatches(sessionID: () => string | undefined) {
           { signal },
         ),
       ).pipe(
-        Effect.timeout("10 seconds"),
+        Effect.timeout("5 seconds"),
+        Effect.retry({ times: 2, while: Cause.isTimeoutError }),
         Effect.flatMap(decodeAutomationList),
-        Effect.match({
-          onFailure: (): WatchList => ({ kind: "unavailable" }),
-          onSuccess: (automations): WatchList => ({
-            kind: "ready",
-            watches: automations.filter(isWatch),
-          }),
+        Effect.map((automations): WatchList => ({
+          kind: "ready",
+          watches: automations.filter(isWatch),
+        })),
+        Effect.catchTags({
+          UnknownError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
+          TimeoutError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
         }),
         Effect.tap((value) => Effect.sync(() => setResult(value))),
         Effect.repeat(Schedule.spaced(refreshMs)),
+        Effect.catchTag("SchemaError", (e) =>
+          Effect.sync(() => setResult({ kind: "incompatible", detail: e.message })),
+        ),
       );
 
       setResult({ kind: "loading" });
@@ -100,35 +106,42 @@ function WatchSidebar(props: { sessionID: string }) {
   });
 
   return (
-    <Show when={rows().length > 0}>
-      <box>
-        <text
-          fg={context.theme.text.base}
-          alignSelf="flex-start"
-          onMouseUp={() => context.keymap.dispatch(openWatchesCommand)}
-        >
-          <b>Watches ({rows().length}) ›</b>
+    <>
+      <Show when={result().kind === "incompatible"}>
+        <text fg={context.theme.text.feedback.warning.base}>
+          Watches: update oc-watches (/watches)
         </text>
-        <Index each={rows()}>
-          {(row) => (
-            <box flexDirection="row" gap={1}>
-              <text
-                fg={context.theme.text.base}
-                flexGrow={1}
-                minWidth={0}
-                maxHeight={2}
-                wrapMode="word"
-              >
-                {row().name}
-              </text>
-              <text fg={context.theme.text.muted} flexShrink={0} wrapMode="none">
-                {row().expiry}
-              </text>
-            </box>
-          )}
-        </Index>
-      </box>
-    </Show>
+      </Show>
+      <Show when={rows().length > 0}>
+        <box>
+          <text
+            fg={context.theme.text.base}
+            alignSelf="flex-start"
+            onMouseUp={() => context.keymap.dispatch(openWatchesCommand)}
+          >
+            <b>Watches ({rows().length}) ›</b>
+          </text>
+          <Index each={rows()}>
+            {(row) => (
+              <box flexDirection="row" gap={1}>
+                <text
+                  fg={context.theme.text.base}
+                  flexGrow={1}
+                  minWidth={0}
+                  maxHeight={2}
+                  wrapMode="word"
+                >
+                  {row().name}
+                </text>
+                <text fg={context.theme.text.muted} flexShrink={0} wrapMode="none">
+                  {row().expiry}
+                </text>
+              </box>
+            )}
+          </Index>
+        </box>
+      </Show>
+    </>
   );
 }
 
@@ -188,6 +201,12 @@ function WatchesDialog(props: { sessionID: string | undefined }) {
       };
     });
   });
+
+  const incompatibleDetail = () => {
+    const value = result();
+    return value.kind === "incompatible" ? value.detail : undefined;
+  };
+
   let scroll: ScrollBoxRenderable | undefined;
 
   function chooseScope(next: Scope) {
@@ -259,6 +278,18 @@ function WatchesDialog(props: { sessionID: string | undefined }) {
           </Match>
           <Match when={result().kind === "unavailable"}>
             <text fg={context.theme.text.feedback.error.base}>Could not load watches.</text>
+          </Match>
+          <Match when={incompatibleDetail()}>
+            {(detail) => (
+              <box>
+                <text fg={context.theme.text.feedback.error.base} wrapMode="word">
+                  This version of oc-watches can't read OpenCode's watches. Update the plugin.
+                </text>
+                <text fg={context.theme.text.muted} wrapMode="word">
+                  {detail()}
+                </text>
+              </box>
+            )}
           </Match>
           <Match when={groups().length > 0}>
             <Index each={groups()}>
