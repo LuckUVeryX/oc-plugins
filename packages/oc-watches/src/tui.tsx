@@ -16,6 +16,7 @@ import {
 } from "solid-js";
 
 const refreshMs = 5_000;
+const openWatchesCommand = "oc-watches.open";
 const expiryFormat = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -101,13 +102,23 @@ function WatchSidebar(props: { sessionID: string }) {
   return (
     <Show when={rows().length > 0}>
       <box>
-        <text fg={context.theme.text.base}>
-          <b>Watches ({rows().length})</b>
+        <text
+          fg={context.theme.text.base}
+          alignSelf="flex-start"
+          onMouseUp={() => context.keymap.dispatch(openWatchesCommand)}
+        >
+          <b>Watches ({rows().length}) ›</b>
         </text>
         <Index each={rows()}>
           {(row) => (
-            <box flexDirection="row" gap={1}>
-              <text fg={context.theme.text.base} flexGrow={1} minWidth={0} wrapMode="none" truncate>
+            <box flexDirection="row" alignItems="flex-start" gap={1}>
+              <text
+                fg={context.theme.text.base}
+                flexGrow={1}
+                minWidth={0}
+                maxHeight={2}
+                wrapMode="word"
+              >
                 {row().name}
               </text>
               <text fg={context.theme.text.muted} flexShrink={0} wrapMode="none">
@@ -287,7 +298,7 @@ export default Plugin.define({
       mode: "global",
       commands: [
         {
-          id: "oc-watches.open",
+          id: openWatchesCommand,
           title: "Watches",
           palette: true,
           slash: { name: "watches" },
