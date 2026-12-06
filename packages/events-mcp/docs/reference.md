@@ -275,7 +275,7 @@ return input.event.data;
 
 #### Watch comments on a merge request
 
-`gitlab.noteable.notes_changed` delivers each new note, including system notes, as `input.event.data.note`. Each watch starts after the newest note at arming. Duplicate signals do not repeat notes. To follow human comments only:
+`gitlab.noteable.notes_changed` sends one event per new note, system notes included, with the note at `input.event.data.note`. A watch starts after the newest note when it is armed and never sends a note twice. To skip system notes:
 
 ```js
 const { note } = input.event.data;
@@ -290,8 +290,6 @@ return note.system ? null : input.event.data;
 ```
 
 In Claude Code and Codex, `watch` returns the resolved `projectId`, `noteableType`, `noteableId`, and `noteableIid`.
-
-A signal that finds nothing newer than the stored id returns null. If more than 20 comments arrive between two signals, the older ones in that burst are skipped.
 
 #### Wake only for messages that need you
 
@@ -387,7 +385,7 @@ This code drops the event when the model is not confident.
 | A GitLab watch fails to arm with "GitLab HTTP 404"                               | The target names a resource the token cannot read, or the link is wrong. `gitlab_get` on the path in the message shows the same result.                                                                                                                                |
 | A GitLab watch stops with "refused this watch"                                   | GitLab refused the subscription after the target read succeeded. Check that the token can still read the resource, then arm a new watch.                                                                                                                               |
 | A Codemagic watch fails with "No Codemagic API token" or "Check CODEMAGIC_TOKEN" | Set a valid `CODEMAGIC_TOKEN`, run `opencode service restart`, reopen Claude Code and Codex, and arm a new watch.                                                                                                                                                      |
-| A notes watch stops with "exceeds 16384 bytes"                                   | The code returned more than one event may carry. Return less data.                                                                                                                                                                                                     |
+| A note watch stops with "GitLab note exceeds the event size limit"               | One note is larger than 16,384 bytes. Read it with `gitlab_get`, then arm a new watch.                                                                                                                                                                                 |
 | A Codex watch fails with "Codex does not know thread"                            | `threadId` is wrong. Run `printf %s "$CODEX_THREAD_ID"` in the thread's shell and pass that exact value.                                                                                                                                                               |
 | A Codex watch fails with "Cannot reach the Codex app-server"                     | The Codex app-server control socket is not at `~/.codex/app-server-control/app-server-control.sock`. Start Codex without `--no-daemon`, using the default `~/.codex` home.                                                                                             |
 | A watch disappears without a stop message                                        | OpenCode reloaded, restarted, or unloaded the idle location, or the Claude Code or Codex session exited. For OpenCode, set `location_idle_timeout` to `false` and arm a new watch.                                                                                     |
