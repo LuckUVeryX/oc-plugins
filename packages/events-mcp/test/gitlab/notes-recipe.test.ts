@@ -17,6 +17,67 @@ const identity: GitlabIdentity = {
 
 const NotesOutput = Schema.Struct({ note: Schema.Struct({ id: Schema.Number }) });
 
+test("reconciles backdated notes without replaying the baseline or page duplicates", async () => {
+  let armed = false;
+  let reads = 0;
+  const pageOne = [{ id: 16 }, ...Array.from({ length: 99 }, (_, i) => ({ id: 12 - i }))];
+  const client: GitlabClient.Interface = {
+    get: (input) => {
+      if (!input.path.endsWith("/notes")) return Effect.succeed({ id: 48090, project_id: 599 });
+      reads++;
+      if (!armed) return Effect.succeed([{ id: 12 }, { id: 15 }]);
+      return Effect.succeed(input.query?.page === 1 ? pageOne : [{ id: 16 }, { id: 17 }]);
+    },
+  };
+  const queuePromise = Promise.withResolvers<Queue.Queue<Schema.Json, SourceError>>();
+  const socket: GitlabSocket.Interface = {
+    subscribe: () =>
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<Schema.Json, SourceError>();
+        queuePromise.resolve(queue);
+        return Stream.fromQueue(queue);
+      }),
+    health: Stream.succeed(Health.Live()),
+  };
+  const source = await Effect.runPromise(
+    Gitlab.source.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            GitlabAuth.Service,
+            GitlabAuth.Service.of({ host: "gitlab.test", identity: Effect.succeed(identity) }),
+          ),
+          Layer.succeed(GitlabClient.Service, GitlabClient.Service.of(client)),
+          Layer.succeed(GitlabSocket.Service, GitlabSocket.Service.of(socket)),
+        ),
+      ),
+    ),
+  );
+  const h = await connect({ sources: [source], harness: "claude" });
+  try {
+    await h.call("watch", {
+      event: "gitlab.noteable.notes_changed",
+      id: "comments",
+      target: "group/project!32",
+      code: "return input.event.data;",
+    });
+    const queue = await queuePromise.promise;
+    await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+    armed = true;
+    await Effect.runPromise(Queue.offer(queue, { event: "updated" }));
+    await vi.waitFor(() =>
+      expect(h.channel.some((wake) => wake.content.includes('"id":17'))).toBe(true),
+    );
+    expect(
+      h.channel.map(
+        (wake) => Schema.decodeUnknownSync(NotesOutput)(JSON.parse(wake.content)).note.id,
+      ),
+    ).toEqual([16, 17]);
+  } finally {
+    await h.close();
+  }
+});
+
 test("delivers new notes and system notes once", async () => {
   const recipe = "return input.event.data;";
   const responses: Array<Schema.Json> = [
@@ -93,7 +154,7 @@ test("delivers new notes and system notes once", async () => {
     expect(gets.length).toBeGreaterThanOrEqual(responseCount + 1);
     expect(gets[0]).toEqual({
       path: "/projects/599/merge_requests/32/notes",
-      query: { sort: "desc", order_by: "created_at", per_page: 1, page: 1 },
+      query: { sort: "desc", order_by: "created_at", per_page: 100, page: 1 },
     });
   } finally {
     await h.close();

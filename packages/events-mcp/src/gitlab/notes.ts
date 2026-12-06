@@ -86,15 +86,19 @@ export const makeNotesEvent = (options: NotesEventOptions): EventType => ({
                 new Unavailable({ message: `Could not read GitLab notes: ${error.message}` }),
             ),
           );
-      const latest = yield* read(1, 1);
-      let cursor = Number(latest[0]?.id ?? 0);
-      const reconcile = Effect.gen(function* () {
-        const fresh: Array<Schema.JsonObject> = [];
+      const readAll = Effect.gen(function* () {
+        const notes = new Map<number, Schema.JsonObject>();
         for (let page = 1; ; page++) {
-          const notes = yield* read(page, 100);
-          fresh.push(...notes.filter((note) => Number(note.id) > cursor));
-          if (notes.length < 100 || notes.some((note) => Number(note.id) <= cursor)) break;
+          const batch = yield* read(page, 100);
+          for (const note of batch) notes.set(Number(note.id), note);
+          if (batch.length < 100) break;
         }
+        return [...notes.values()];
+      });
+      const baseline = yield* readAll;
+      let cursor = baseline.reduce((max, note) => Math.max(max, Number(note.id)), 0);
+      const reconcile = Effect.gen(function* () {
+        const fresh = (yield* readAll).filter((note) => Number(note.id) > cursor);
         fresh.sort((a, b) => Number(a.id) - Number(b.id));
         const events = fresh.map((note) => ({ id: String(note.id), payload: { ...params, note } }));
         if (events.some((event) => bytes(JSON.stringify(event.payload)) > MAX_EVENT_BYTES))

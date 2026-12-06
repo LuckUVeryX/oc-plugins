@@ -27,7 +27,7 @@ All 14 events take no target and arrive over one shared WebSocket for the app.
 
 ### GitLab
 
-All 8 events arrive over one Action Cable connection to `/-/cable`.
+All 5 events arrive over one Action Cable connection to `/-/cable`.
 
 | Event                                   | Target                                                                  | Payload                                                               |
 | --------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------- |

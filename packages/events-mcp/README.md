@@ -24,7 +24,7 @@ The server only reads Lark and GitLab. It can also start and cancel Codemagic bu
 
 ## Events
 
-The [reference](docs/reference.md#events) lists all 23 events.
+The [reference](docs/reference.md#events) lists all 20 events.
 
 - **Lark.** Messages to the bot, reactions, read receipts, document comments, tasks, bot menu clicks, and chat changes.
 - **GitLab.** Pipelines, jobs, merge status, and notes including system notes.
