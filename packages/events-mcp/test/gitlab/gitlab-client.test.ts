@@ -57,6 +57,15 @@ test("the REST client treats a redirect as an error rather than following it", a
   expect(fake.urls).toEqual(["https://gitlab.test/api/v4/user"]);
 });
 
+test("the REST client returns text and parses JSON according to content type", async () => {
+  const text = await clientWith(
+    makeHttp(() => new Response('{"id":1}', { headers: { "content-type": "text/plain" } })).http,
+  );
+  const json = await clientWith(makeHttp(() => Response.json({ id: 1 })).http);
+  expect(await Effect.runPromise(text.get({ path: "/text" }))).toBe('{"id":1}');
+  expect(await Effect.runPromise(json.get({ path: "/json" }))).toEqual({ id: 1 });
+});
+
 test("gitlab_get reports an HTTP body that is not valid JSON", async () => {
   const fake = makeHttp(
     () =>
