@@ -224,17 +224,24 @@ Each recipe is a watch for Claude Code and Codex, and also needs an `id`. In an 
 
 #### Babysit a failing pipeline
 
-The watch wakes when any pipeline in `group/project` fails. The code drops every other status, reads the failed jobs, and hands both the pipeline and jobs to the session.
+The watch wakes when any pipeline in `group/project` fails. It reads the last 1,000 characters of the logs for up to two failed jobs. This keeps the returned data small enough for the 16,384-byte wake limit, including JSON escaping and the event envelope.
 
 ```js
 const { id, project, status } = input.event.data;
 if (status !== "FAILED") return null;
 const pipelineId = id.split("/").pop();
+const projectPath = `/projects/${encodeURIComponent(project.fullPath)}`;
 const jobs = await tools.gitlab.get({
-  path: `/projects/${encodeURIComponent(project.fullPath)}/pipelines/${pipelineId}/jobs`,
+  path: `${projectPath}/pipelines/${pipelineId}/jobs`,
   query: { scope: "failed" },
 });
-return { pipeline: input.event.data, jobs };
+const logs = await Promise.all(
+  jobs.slice(0, 2).map(async (job) => {
+    const log = await tools.gitlab.get({ path: `${projectPath}/jobs/${job.id}/trace` });
+    return { jobId: job.id, tail: log.slice(-1000) };
+  }),
+);
+return { pipelineId, logs };
 ```
 
 ```json
@@ -244,7 +251,7 @@ return { pipeline: input.event.data, jobs };
 }
 ```
 
-The payload's `id` is the pipeline global ID, and its numeric suffix is the pipeline database id. The jobs endpoint and the web URL `/pipelines/<n>` both take that database id. `iid` is project-local. `gitlab_get` returns JSON only, so read a failed job's log with `glab ci trace <job database id>` and retry it with `glab ci retry <job database id>`. The server never writes to GitLab.
+The payload's `id` is the pipeline global ID, and its numeric suffix is the pipeline database id. The jobs endpoint and the web URL `/pipelines/<n>` both take that database id. `iid` is project-local. `gitlab_get` returns job logs and raw files as text, so watch code can slice them. The example omits failed jobs after the first two. The server never writes to GitLab.
 
 Pass a pipeline link as `target` to follow one pipeline. Pass a commit link as `target` to follow that commit's pipelines.
 
