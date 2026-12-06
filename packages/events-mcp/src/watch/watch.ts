@@ -84,9 +84,12 @@ export const runWatch = Effect.fn("Watch.run")(function* (
       eventType: options.eventType,
       params: options.params,
     });
+    const events = options.eventType.watch
+      ? yield* options.eventType.watch(options.params, feed.events)
+      : feed.events;
     const firstHealthAnnounced = yield* Deferred.make<void>();
     return yield* Effect.raceFirst(
-      feed.events.pipe(
+      events.pipe(
         Stream.runForEach((event) =>
           Deferred.await(firstHealthAnnounced).pipe(Effect.andThen(deliver(event))),
         ),

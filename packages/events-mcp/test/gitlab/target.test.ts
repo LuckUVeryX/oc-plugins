@@ -59,7 +59,7 @@ const makeFakeClient = (getError?: SourceError) => {
     get: (input) => {
       gets.push(input);
       if (getError !== undefined) return Effect.fail(getError);
-      const body = resources[input.path];
+      const body = input.path.endsWith("/notes") ? [] : resources[input.path];
       return body === undefined
         ? Effect.fail(new Rejected({ message: `GitLab HTTP 404 on ${input.path}: Not found` }))
         : Effect.succeed(body);
@@ -128,7 +128,7 @@ const resolved = [
     mergeRequest,
   ],
   [
-    "gitlab.mergeRequestApprovalStateUpdated",
+    "gitlab.mergeRequestMergeStatusUpdated",
     "group/project!32",
     { issuableId: "gid://gitlab/MergeRequest/48090" },
   ],
@@ -232,14 +232,9 @@ test("a target that cannot arm the watch is rejected before subscribing", async 
       message: ["needs an iid or sha"],
     },
     {
-      event: "gitlab.mergeRequestApprovalStateUpdated",
+      event: "gitlab.mergeRequestMergeStatusUpdated",
       args: {},
-      message: ["gitlab.mergeRequestApprovalStateUpdated needs a target", "group/project!123"],
-    },
-    {
-      event: "gitlab.userMergeRequestUpdated",
-      args: { target: "group/project" },
-      message: ["gitlab.userMergeRequestUpdated does not take a target"],
+      message: ["gitlab.mergeRequestMergeStatusUpdated needs a target", "group/project!123"],
     },
   ] as const;
   for (const item of cases) {

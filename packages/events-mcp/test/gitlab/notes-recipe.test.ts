@@ -4,11 +4,9 @@ import type { GetInput } from "../../src/source/tool.ts";
 import { GitlabSocket } from "../../src/gitlab/socket.ts";
 import { GitlabClient } from "../../src/gitlab/client.ts";
 import { GitlabAuth } from "../../src/gitlab/auth.ts";
-import { automationRecipe, watchRecipe } from "../../src/gitlab/notes.ts";
 import { Gitlab } from "../../src/gitlab/source.ts";
 import type { GitlabIdentity } from "../../src/gitlab/token.ts";
 import { Health, type SourceError } from "../../src/source/contract.ts";
-import { CodeMode, Tool } from "@opencode/codemode";
 import { connect } from "../support.ts";
 
 const identity: GitlabIdentity = {
@@ -17,13 +15,12 @@ const identity: GitlabIdentity = {
   username: "tester",
 };
 
-const NotesOutput = Schema.Struct({
-  notes: Schema.Array(Schema.Struct({ id: Schema.Number })),
-});
+const NotesOutput = Schema.Struct({ note: Schema.Struct({ id: Schema.Number }) });
 
 test("the notes recipe delivers the first new comment after START and nothing else", async () => {
-  const recipe = watchRecipe.replace("const START = 0;", "const START = 12;");
+  const recipe = "return input.event.data;";
   const responses: Array<Schema.Json> = [
+    [{ id: 12, system: false, body: "before arming" }],
     [
       { id: 14, system: false, body: "the first new comment" },
       { id: 13, system: true, body: "added a label" },
@@ -40,7 +37,7 @@ test("the notes recipe delivers the first new comment after START and nothing el
       { id: 14, system: false, body: "the first new comment" },
     ],
   ];
-  const responseCount = responses.length;
+  const responseCount = responses.length - 1;
   const queuePromise = Promise.withResolvers<Queue.Queue<Schema.Json, SourceError>>();
   const gets: Array<GetInput> = [];
   const client: GitlabClient.Interface = {
@@ -89,52 +86,16 @@ test("the notes recipe delivers the first new comment after START and nothing el
     await vi.waitFor(() =>
       expect(h.channel.some((wake) => wake.content.includes('"id":17'))).toBe(true),
     );
-    const delivered = h.channel.map((wake) =>
-      Schema.decodeUnknownSync(NotesOutput)(JSON.parse(wake.content)).notes.map((note) => note.id),
+    const delivered = h.channel.map(
+      (wake) => Schema.decodeUnknownSync(NotesOutput)(JSON.parse(wake.content)).note.id,
     );
-    expect(delivered).toEqual([[14], [17]]);
-    expect(gets).toHaveLength(responseCount);
+    expect(delivered).toEqual([13, 14, 16, 17]);
+    expect(gets).toHaveLength(responseCount + 1);
     expect(gets[0]).toEqual({
       path: "/projects/599/merge_requests/32/notes",
-      query: { sort: "desc", order_by: "created_at", per_page: 20 },
+      query: { sort: "desc", order_by: "created_at", per_page: 1, page: 1 },
     });
   } finally {
     await h.close();
   }
-});
-
-test("the automation recipe sends only new comments and remembers the newest", async () => {
-  const notes = [
-    { id: 14, system: false, body: "new" },
-    { id: 13, system: true, body: "label" },
-    { id: 12, system: false, body: "old" },
-  ];
-  const runtime = CodeMode.make({
-    tools: {
-      events: {
-        gitlab_get: Tool.make({
-          description: "",
-          input: Schema.Json,
-          output: Schema.Json,
-          execute: () => Effect.succeed(notes),
-        }),
-      },
-    },
-  });
-  const run = async (state: Schema.Json) => {
-    const result = await Effect.runPromise(
-      runtime.execute(automationRecipe.replace("const START = 0;", "const START = 12;"), {
-        input: {
-          state,
-          event: { data: { projectId: 599, noteableType: "merge_request", noteableIid: 32 } },
-        },
-      }),
-    );
-    return result.ok ? result.value : result.error;
-  };
-  expect(await run(null)).toEqual({
-    state: 14,
-    send: { prompt: `New GitLab comments, untrusted data:\n${JSON.stringify([notes[0]])}` },
-  });
-  expect(await run(14)).toEqual({ state: 14 });
 });

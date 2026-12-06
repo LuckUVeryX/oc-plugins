@@ -171,27 +171,10 @@ const EVENTS: ReadonlyArray<EventConfig> = [
     when: "Follow one job through its status changes, for example while a retry runs.",
   },
   {
-    field: "userMergeRequestUpdated",
-    selection: "MergeRequest",
-    when: "Watch merge requests whose author, assignee, or reviewer is the token's user.",
-  },
-  {
     field: "mergeRequestMergeStatusUpdated",
     selection: "MergeRequest",
     fragment: true,
     when: "Follow one merge request while GitLab recomputes whether it can merge.",
-  },
-  {
-    field: "mergeRequestReviewersUpdated",
-    selection: "MergeRequest",
-    fragment: true,
-    when: "Watch one merge request's reviewers, for example while you wait to be added as a reviewer.",
-  },
-  {
-    field: "mergeRequestApprovalStateUpdated",
-    selection: "MergeRequest",
-    fragment: true,
-    when: "Watch one merge request's approvals, for example while you wait for approval.",
   },
 ];
 

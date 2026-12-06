@@ -279,8 +279,6 @@ const events: Readonly<Record<string, EventTarget>> = {
     },
   },
   mergeRequestMergeStatusUpdated: mergeRequest,
-  mergeRequestReviewersUpdated: mergeRequest,
-  mergeRequestApprovalStateUpdated: mergeRequest,
   "noteable.notes_changed": {
     takes: () =>
       "a merge request link, an issue link, the shorthand group/project!123, or the shorthand group/project#123",

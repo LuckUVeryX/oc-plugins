@@ -47,6 +47,10 @@ export interface EventType {
     | undefined;
   /** Receives the params a target resolved to, or {} for an event without a target. */
   subscribe(params: Schema.JsonObject): Effect.Effect<Feed, SourceError, Scope.Scope>;
+  watch?(
+    params: Schema.JsonObject,
+    events: Stream.Stream<Event, SourceError>,
+  ): Effect.Effect<Stream.Stream<Event, SourceError>, SourceError, Scope.Scope>;
 }
 
 export class ToolError extends Schema.TaggedError<ToolError>()("Tool.Failed", {
