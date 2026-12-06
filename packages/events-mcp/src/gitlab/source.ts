@@ -117,7 +117,7 @@ export const source: Effect.Effect<
       makeNotesEvent({ socket, client, target: yield* supportFor("noteable.notes_changed") }),
     ],
     instructions:
-      "GitLab events take a target, a link or shorthand such as group/project!123. The server reads the resource to check access. Read more with gitlab_get.",
+      "GitLab events take a target, a link or shorthand such as group/project!123. The server reads the resource to check access. Read more with gitlab_get, before arming a watch or from its code. Job logs and raw files return text that watch code can slice.",
   };
 });
 
