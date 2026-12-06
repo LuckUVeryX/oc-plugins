@@ -1,6 +1,6 @@
 {
   "name": "oc-watches",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Show active OpenCode event watches in the terminal UI",
   "files": [
