@@ -47,7 +47,7 @@ Use `opencode`, `claude`, or `codex` as the client. See the [events MCP installa
 
 Use Bun 1.4.4. Run `bun install --frozen-lockfile`, `bun run check`, and `bun run test:install` from the root. Use `bun run test`, not `bun test`, to run all tests.
 
-For dependency updates, edit the root `package.json`, run `bun run sync:metadata`, `bun install`, and `bun run format`, then run both checks above. Package manifests need explicit versions for standalone installs. All packages share one version. For a release, update the root version, run the same commands, and push a `v<version>` tag. The publish workflow stages `@luckuveryx/events-mcp` on npm for approval.
+For dependency updates, edit the root `package.json`, run `bun run sync:metadata`, `bun install`, and `bun run format`, then run both checks above. Package manifests need explicit versions for standalone installs. All packages share one version. For a release, update the root version, run the same commands, and push a `v<version>` tag. The workflow publishes `@luckuveryx/events-mcp` to npm after the checks pass.
 
 ## License
 
