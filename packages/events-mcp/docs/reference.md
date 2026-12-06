@@ -27,20 +27,17 @@ All 14 events take no target and arrive over one shared WebSocket for the app.
 
 ### GitLab
 
-All 8 events arrive over one Action Cable connection to `/-/cable`.
+All 5 events arrive over one Action Cable connection to `/-/cable`.
 
-| Event                                     | Target                                                                  | Payload                                                                  |
-| ----------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `gitlab.ciPipelineStatusesUpdated`        | project path, project link, commit link, or `group/project@<full sha>`  | Any pipeline in the project or for the commit, on each status change.    |
-| `gitlab.ciPipelineStatusUpdated`          | pipeline link                                                           | One pipeline, on each status change.                                     |
-| `gitlab.ciJobStatusUpdated`               | job link                                                                | One job, on each status change.                                          |
-| `gitlab.userMergeRequestUpdated`          | none                                                                    | A merge request whose author, assignee, or reviewer is the token's user. |
-| `gitlab.mergeRequestMergeStatusUpdated`   | merge request link or `group/project!123`                               | A merge request, when its merge status changes.                          |
-| `gitlab.mergeRequestReviewersUpdated`     | merge request link or `group/project!123`                               | A merge request, when its reviewers change.                              |
-| `gitlab.mergeRequestApprovalStateUpdated` | merge request link or `group/project!123`                               | A merge request, when its approval state changes.                        |
-| `gitlab.noteable.notes_changed`           | merge request or issue link, `group/project!123` or `group/project#123` | A merge request or issue, when any note changes.                         |
+| Event                                   | Target                                                                  | Payload                                                               |
+| --------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `gitlab.ciPipelineStatusesUpdated`      | project path, project link, commit link, or `group/project@<full sha>`  | Any pipeline in the project or for the commit, on each status change. |
+| `gitlab.ciPipelineStatusUpdated`        | pipeline link                                                           | One pipeline, on each status change.                                  |
+| `gitlab.ciJobStatusUpdated`             | job link                                                                | One job, on each status change.                                       |
+| `gitlab.mergeRequestMergeStatusUpdated` | merge request link or `group/project!123`                               | A merge request, when its merge status changes.                       |
+| `gitlab.noteable.notes_changed`         | merge request or issue link, `group/project!123` or `group/project#123` | New notes on a merge request or issue, including system notes.        |
 
-Every GitLab event except `gitlab.userMergeRequestUpdated` needs a `target`. A target is a link on the configured GitLab host, a project path such as `group/project`, or a shorthand such as `group/project!123`, `group/project#123`, or `group/project@<full sha>`. The server reads the resource to prove the token can read it, then fills the subscription params. In Claude Code and Codex, `watch` returns the resolved params and `watches` lists them. `gitlab.userMergeRequestUpdated` subscribes as the token's user.
+Every GitLab event needs a `target`. A target is a link on the configured GitLab host, a project path such as `group/project`, or a shorthand such as `group/project!123`, `group/project#123`, or `group/project@<full sha>`. The server reads the resource to prove the token can read it, then fills the subscription params. In Claude Code and Codex, `watch` returns the resolved params and `watches` lists them.
 
 A target the token cannot read, or a link to a resource that does not exist, fails the watch before it subscribes.
 
@@ -249,7 +246,7 @@ return { pipeline: input.event.data, jobs };
 
 The payload's `id` is the pipeline global ID, and its numeric suffix is the pipeline database id. The jobs endpoint and the web URL `/pipelines/<n>` both take that database id. `iid` is project-local. `gitlab_get` returns JSON only, so read a failed job's log with `glab ci trace <job database id>` and retry it with `glab ci retry <job database id>`. The server never writes to GitLab.
 
-Pass a pipeline link as `target` to follow one pipeline. Pass a commit link as `target` to follow that commit's pipelines. `gitlab.userMergeRequestUpdated` is the broad merge request event, and it takes no target.
+Pass a pipeline link as `target` to follow one pipeline. Pass a commit link as `target` to follow that commit's pipelines.
 
 #### Babysit a Codemagic build
 
@@ -271,23 +268,11 @@ return input.event.data;
 
 #### Watch comments on a merge request
 
-`gitlab.noteable.notes_changed` sends only `{"event":"updated"}`. The payload repeats the subscription ids and adds `noteableIid`. The code reads the newest 20 notes, including system notes, and compares their comment ids with `tools.watch.state`.
-
-Before arming, set `START` to the newest non-system note id from `GET /projects/:id/merge_requests/:iid/notes?sort=desc&order_by=created_at&per_page=20`, or the issues equivalent. Earlier comments are not replayed and the first new comment is delivered.
+`gitlab.noteable.notes_changed` delivers each new note, including system notes, as `input.event.data.note`. Each watch starts after the newest note at arming. Duplicate signals do not repeat notes. To follow human comments only:
 
 ```js
-const START = 0;
-const { projectId, noteableType, noteableIid } = input.event.data;
-const collection = noteableType === "merge_request" ? "merge_requests" : "issues";
-const notes = await tools.gitlab.get({
-  path: "/projects/" + projectId + "/" + collection + "/" + noteableIid + "/notes",
-  query: { sort: "desc", order_by: "created_at", per_page: 20 },
-});
-const comments = notes.filter((note) => !note.system);
-const previous = (await tools.watch.state.get()) ?? START;
-const fresh = comments.filter((note) => note.id > previous);
-await tools.watch.state.set(comments.reduce((max, note) => Math.max(max, note.id), previous));
-return fresh.length === 0 ? null : { notes: fresh };
+const { note } = input.event.data;
+return note.system ? null : input.event.data;
 ```
 
 ```json
@@ -374,7 +359,7 @@ This code drops the event when the model is not confident.
 ### Verify
 
 1. Run `opencode mcp list` or `claude mcp list`. For Codex, ask the agent in the TUI to call `list_events` instead. `codex mcp list` reports an entry as enabled even when its command does not exist, so it does not prove the server connected.
-2. OpenCode calls `tools.opencode.list_mcp_events({ server: "events" })`. Claude Code and Codex call `list_events`. Each lists 23 events, including `lark.im.message.receive_v1`, `gitlab.noteable.notes_changed`, and `codemagic.buildStatusUpdated`.
+2. OpenCode calls `tools.opencode.list_mcp_events({ server: "events" })`. Claude Code and Codex call `list_events`. Each lists 20 events, including `lark.im.message.receive_v1`, `gitlab.noteable.notes_changed`, and `codemagic.buildStatusUpdated`.
 3. For Lark, ask the user to trigger a subscribed event, such as a message to the bot. The wake confirms delivery.
 4. For GitLab, call `gitlab_get` with `{ "path": "/user" }` to check the token. Then arm a watch on a project the user can read and wait for the next pipeline status change.
 5. In Claude Code the wake appears as a channel message from the configured server, and in Codex as a new user turn in the watched thread. If it never arrives, check the client notes above.

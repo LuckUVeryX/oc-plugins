@@ -72,7 +72,6 @@ const graphqlEvent = (options: {
   readonly event: GitlabEvent;
   readonly socket: GitlabSocket.Interface;
   readonly target: TargetSupport | undefined;
-  readonly variables: (params: Schema.JsonObject) => Effect.Effect<Schema.JsonObject, SourceError>;
 }): EventType => ({
   name: options.event.name,
   description: options.event.description,
@@ -80,10 +79,9 @@ const graphqlEvent = (options: {
   target: options.target,
   subscribe: (params) =>
     Effect.gen(function* () {
-      const variables = yield* options.variables(params);
       return yield* subscribeToChannel({
         socket: options.socket,
-        identifier: identifierFor(options.event, variables),
+        identifier: identifierFor(options.event, params),
         toEvent: (message) => toEvent(options.event, message),
       });
     }),
@@ -97,14 +95,10 @@ export const source: Effect.Effect<
   const identity = yield* GitlabAuth.Service;
   const client = yield* GitlabClient.Service;
   const socket = yield* GitlabSocket.Service;
-  const tokenUser = identity.identity.pipe(
-    Effect.map((user) => ({ userId: `gid://gitlab/User/${user.userId}` })),
-  );
   const supportFor = (event: string) =>
     Effect.gen(function* () {
       const support = targetFor({ event, host: identity.host, client });
       if (support !== undefined) return support;
-      if (event === "userMergeRequestUpdated") return undefined;
       return yield* Effect.die(new Error(`No target table entry for GitLab event ${event}`));
     });
   return {
@@ -117,18 +111,13 @@ export const source: Effect.Effect<
             event,
             socket,
             target: yield* supportFor(event.name),
-            // GitLab sends this event only to the token's user, so the server fills userId itself.
-            variables:
-              event.name === "userMergeRequestUpdated"
-                ? () => tokenUser
-                : (params) => Effect.succeed(params),
           });
         }),
       )),
-      makeNotesEvent({ socket, target: yield* supportFor("noteable.notes_changed") }),
+      makeNotesEvent({ socket, client, target: yield* supportFor("noteable.notes_changed") }),
     ],
     instructions:
-      "GitLab: every event except userMergeRequestUpdated takes a target, a link or shorthand such as group/project!123. The server reads the resource to check access. Read more with gitlab_get, before arming a watch or from its code.",
+      "GitLab events take a target, a link or shorthand such as group/project!123. The server reads the resource to check access. Read more with gitlab_get.",
   };
 });
 

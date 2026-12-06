@@ -122,16 +122,6 @@ test("drops the initial null and maps the next payload to an event", async () =>
   });
 });
 
-test("subscribes to merge requests as the token's user", async () => {
-  const fake = makeFakeSocket();
-  await runSource(fake.socket, (source) =>
-    Effect.scoped(eventNamed(source, "userMergeRequestUpdated").subscribe({})),
-  );
-  expect(fake.identifiers).toEqual([
-    expect.objectContaining({ variables: { userId: "gid://gitlab/User/256" } }),
-  ]);
-});
-
 test("subscribes to a merge request's notes and maps an updated signal", async () => {
   const fake = makeFakeSocket();
   const values = await runSource(fake.socket, (source) =>
@@ -174,13 +164,13 @@ test("delivers a merge request event whose updatedAt is old", async () => {
   const fake = makeFakeSocket();
   const values = await runSource(fake.socket, (source) =>
     Effect.gen(function* () {
-      const event = eventNamed(source, "mergeRequestApprovalStateUpdated");
+      const event = eventNamed(source, "mergeRequestMergeStatusUpdated");
       const feed = yield* event.subscribe({ issuableId: "gid://gitlab/MergeRequest/1" });
       const fiber = yield* feed.events.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped);
       yield* Queue.offer(onlyQueue(fake), {
         result: {
           data: {
-            mergeRequestApprovalStateUpdated: {
+            mergeRequestMergeStatusUpdated: {
               id: "gid://gitlab/MergeRequest/1",
               iid: "32",
               updatedAt: "2026-11-21T05:00:00Z",

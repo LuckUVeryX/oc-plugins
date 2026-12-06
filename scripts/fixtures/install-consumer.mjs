@@ -101,7 +101,7 @@ async function verifyExecutable(name) {
     .split("\n")
     .map((line) => JSON.parse(line));
   const events = responses.find((response) => response.id === 2)?.result?.events ?? [];
-  assert.equal(events.length, 23);
+  assert.equal(events.length, 20);
   assert(events.some((event) => event.name === "lark.im.message.receive_v1"));
   assert(events.some((event) => event.name === "gitlab.ciPipelineStatusesUpdated"));
   assert(events.some((event) => event.name === "gitlab.noteable.notes_changed"));
