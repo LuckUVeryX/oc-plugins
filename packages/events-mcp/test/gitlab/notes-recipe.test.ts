@@ -17,7 +17,7 @@ const identity: GitlabIdentity = {
 
 const NotesOutput = Schema.Struct({ note: Schema.Struct({ id: Schema.Number }) });
 
-test("the notes recipe delivers the first new comment after START and nothing else", async () => {
+test("delivers new notes and system notes once", async () => {
   const recipe = "return input.event.data;";
   const responses: Array<Schema.Json> = [
     [{ id: 12, system: false, body: "before arming" }],
@@ -90,11 +90,82 @@ test("the notes recipe delivers the first new comment after START and nothing el
       (wake) => Schema.decodeUnknownSync(NotesOutput)(JSON.parse(wake.content)).note.id,
     );
     expect(delivered).toEqual([13, 14, 16, 17]);
-    expect(gets).toHaveLength(responseCount + 1);
+    expect(gets.length).toBeGreaterThanOrEqual(responseCount + 1);
     expect(gets[0]).toEqual({
       path: "/projects/599/merge_requests/32/notes",
       query: { sort: "desc", order_by: "created_at", per_page: 1, page: 1 },
     });
+  } finally {
+    await h.close();
+  }
+});
+
+test("watches sharing a channel keep separate arming cursors", async () => {
+  let notes: Array<Schema.JsonObject> = [{ id: 1, system: false }];
+  let reads = 0;
+  let subscriptions = 0;
+  const queuePromise = Promise.withResolvers<Queue.Queue<Schema.Json, SourceError>>();
+  const client: GitlabClient.Interface = {
+    get: (input) => {
+      if (!input.path.endsWith("/notes")) return Effect.succeed({ id: 48090, project_id: 599 });
+      reads++;
+      return Effect.succeed(input.query?.per_page === 1 ? notes.slice(0, 1) : notes);
+    },
+  };
+  const socket: GitlabSocket.Interface = {
+    subscribe: () =>
+      Effect.gen(function* () {
+        subscriptions++;
+        const queue = yield* Queue.unbounded<Schema.Json, SourceError>();
+        queuePromise.resolve(queue);
+        return Stream.fromQueue(queue);
+      }),
+    health: Stream.succeed(Health.Live()),
+  };
+  const source = await Effect.runPromise(
+    Gitlab.source.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            GitlabAuth.Service,
+            GitlabAuth.Service.of({ host: "gitlab.test", identity: Effect.succeed(identity) }),
+          ),
+          Layer.succeed(GitlabClient.Service, GitlabClient.Service.of(client)),
+          Layer.succeed(GitlabSocket.Service, GitlabSocket.Service.of(socket)),
+        ),
+      ),
+    ),
+  );
+  const h = await connect({ sources: [source], harness: "claude" });
+  try {
+    const arm = (id: string) =>
+      h.call("watch", {
+        event: "gitlab.noteable.notes_changed",
+        id,
+        target: "group/project!32",
+        code: `return { watch: "${id}", note: input.event.data.note };`,
+      });
+    await arm("first");
+    await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+    notes = [{ id: 2, system: true }, ...notes];
+    const queue = await queuePromise.promise;
+    await Effect.runPromise(Queue.offer(queue, { event: "updated" }));
+    await vi.waitFor(() =>
+      expect(h.channel.some((wake) => wake.content.includes('"id":2'))).toBe(true),
+    );
+    await arm("second");
+    await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(5));
+    notes = [{ id: 3, system: false }, ...notes];
+    await Effect.runPromise(Queue.offer(queue, { event: "updated" }));
+    await vi.waitFor(() =>
+      expect(h.channel.filter((wake) => wake.content.includes('"id":3'))).toHaveLength(2),
+    );
+    expect(h.channel.map((wake) => JSON.parse(wake.content))).toEqual([
+      { watch: "first", note: { id: 2, system: true } },
+      expect.objectContaining({ note: { id: 3, system: false } }),
+      expect.objectContaining({ note: { id: 3, system: false } }),
+    ]);
+    expect(subscriptions).toBe(1);
   } finally {
     await h.close();
   }

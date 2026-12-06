@@ -104,7 +104,7 @@ export const makeNotesEvent = (options: NotesEventOptions): EventType => ({
         if (fresh.length > 0) cursor = Number(fresh[fresh.length - 1]?.id);
         return events;
       });
-      return Stream.fromQueue(queue).pipe(
+      return Stream.concat(Stream.succeed({ payload: {} }), Stream.fromQueue(queue)).pipe(
         Stream.mapEffect(() => reconcile),
         Stream.flatMap((events) => Stream.fromIterable(events)),
       );
