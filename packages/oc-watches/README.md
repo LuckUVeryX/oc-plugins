@@ -4,9 +4,8 @@ See active event watches and their expiration in the OpenCode session sidebar.
 The section appears by default when the sidebar is visible and the session has
 active watches.
 
-Open `/watches` to see active and paused watches. It starts on **This session**
-inside a session and on **All sessions** from Home. Use **All sessions** to see
-watches across projects on the connected server.
+Open `/watches` to see active watches across all sessions on the connected
+server, with time left and soonest first. Press `ctrl+a` to show paused watches.
 
 ## Install
 

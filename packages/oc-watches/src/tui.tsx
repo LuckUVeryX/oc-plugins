@@ -17,14 +17,6 @@ import {
 
 const refreshMs = 5_000;
 const openWatchesCommand = "oc-watches.open";
-const expiryFormat = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  timeZoneName: "short",
-});
-
 const decodeAutomationList = Schema.decodeUnknownEffect(
   Schema.Array(Schema.toEncoded(Automation.Info)),
 );
@@ -38,7 +30,11 @@ type WatchList =
   | { kind: "unavailable" }
   | { kind: "ready"; watches: Watch[] }
   | { kind: "incompatible"; detail: string };
-type Scope = "session" | "all";
+type Activity = Watch["status"];
+
+function notExpired(watch: Watch, now: number) {
+  return watch.expires === undefined || watch.expires > now;
+}
 
 function isWatch(automation: AutomationRow): automation is Watch {
   return automation.trigger.type === "event" && automation.status !== "done";
@@ -99,8 +95,9 @@ function WatchSidebar(props: { sessionID: string }) {
     const value = result();
     if (value.kind !== "ready") return [];
     const now = Date.now();
-    return value.watches.flatMap(({ name, status, expires }) => {
-      if (status !== "active" || (expires !== undefined && expires <= now)) return [];
+    return value.watches.flatMap((watch) => {
+      if (watch.status !== "active" || !notExpired(watch, now)) return [];
+      const { name, expires } = watch;
       return [{ name, expiry: expires === undefined ? "No expiry" : remainingTime(expires - now) }];
     });
   });
@@ -155,48 +152,56 @@ function groupWatches(watches: readonly Watch[]) {
   return groups;
 }
 
-function WatchRow(props: { watch: Watch; indent: boolean }) {
+function WatchRow(props: { watch: Watch; now: number }) {
   const context = usePlugin();
-  const paused = () => props.watch.status === "paused";
-  const expiry = () => {
-    const value = props.watch.expires;
-    return value === undefined ? "No expiry" : `Expires ${expiryFormat.format(value)}`;
-  };
   return (
-    <box paddingLeft={props.indent ? 2 : 0}>
-      <box flexDirection="row" gap={1}>
-        <text fg={context.theme.text.base} flexGrow={1} minWidth={0} wrapMode="word">
-          {props.watch.name}
-        </text>
-        <text
-          fg={paused() ? context.theme.text.feedback.warning.base : context.theme.text.muted}
-          flexShrink={0}
-        >
-          {paused() ? "Paused" : "Active"}
-        </text>
-      </box>
-      <text fg={context.theme.text.muted} wrapMode="word">
-        {expiry()} · {props.watch.trigger.server}/{props.watch.trigger.event}
+    <box paddingLeft={2} flexDirection="row" gap={1}>
+      <text
+        fg={context.theme.text.base}
+        flexGrow={1}
+        flexShrink={1}
+        minWidth={0}
+        wrapMode="none"
+        truncate
+      >
+        {props.watch.name}
       </text>
+      <Show when={props.watch.status === "active" ? props.watch.expires : undefined}>
+        {(expires) => (
+          <text fg={context.theme.text.muted} flexShrink={0} wrapMode="none">
+            {remainingTime(expires() - props.now)}
+          </text>
+        )}
+      </Show>
     </box>
   );
 }
 
-function WatchesDialog(props: { sessionID: string | undefined }) {
+function WatchesDialog() {
   const context = usePlugin();
   const dimensions = useTerminalDimensions();
-  const [scope, setScope] = createSignal<Scope>(props.sessionID === undefined ? "all" : "session");
-  const result = useWatches(() => (scope() === "session" ? props.sessionID : undefined));
-  const groups = createMemo(() => {
+  const [filter, setFilter] = createSignal<Activity>("active");
+  const result = useWatches(() => undefined);
+  const partition = createMemo(() => {
     const value = result();
-    if (value.kind !== "ready" || value.watches.length === 0) return [];
-    if (scope() === "session") return [{ title: undefined, watches: value.watches }];
-    return Array.from(groupWatches(value.watches), ([id, watches]) => {
-      if (id === undefined) return { title: "No owning session", watches };
+    const now = Date.now();
+    const lists: Record<Activity, Watch[]> = { active: [], paused: [] };
+    if (value.kind === "ready") {
+      for (const watch of value.watches) {
+        if (notExpired(watch, now)) lists[watch.status].push(watch);
+      }
+      lists.active.sort((a, b) => (a.expires ?? Infinity) - (b.expires ?? Infinity));
+    }
+    return { ...lists, now };
+  });
+  const groups = createMemo(() => {
+    const watches = partition()[filter()];
+    return Array.from(groupWatches(watches), ([id, watches]) => {
+      if (id === undefined) return { title: "No session", watches };
       const title = context.data.session.get(id)?.title?.trim();
       const directory = watches[0]?.directory.split(/[\\/]/u).filter(Boolean).at(-1);
       return {
-        title: title || (directory ? `${directory} · Session ${id}` : `Session ${id}`),
+        title: title || directory || id,
         watches,
       };
     });
@@ -209,20 +214,16 @@ function WatchesDialog(props: { sessionID: string | undefined }) {
 
   let scroll: ScrollBoxRenderable | undefined;
 
-  function chooseScope(next: Scope) {
-    if (scope() === next) return;
-    setScope(next);
-    scroll?.scrollTo(0);
-  }
-
   context.keymap.layer(() => ({
     mode: "modal",
     commands: [
       {
-        bind: "left,right,tab,shift+tab",
-        title: "Switch scope",
-        enabled: props.sessionID !== undefined,
-        run: () => chooseScope(scope() === "session" ? "all" : "session"),
+        bind: "ctrl+a",
+        title: "Toggle paused watches",
+        run() {
+          setFilter(filter() === "active" ? "paused" : "active");
+          scroll?.scrollTo(0);
+        },
       },
       { bind: "up,k", title: "Scroll up", run: () => scroll?.scrollBy(-1) },
       { bind: "down,j", title: "Scroll down", run: () => scroll?.scrollBy(1) },
@@ -235,30 +236,9 @@ function WatchesDialog(props: { sessionID: string | undefined }) {
 
   return (
     <box paddingLeft={3} paddingRight={3} paddingBottom={1} gap={1}>
-      <box flexDirection="row" justifyContent="space-between">
-        <text fg={context.theme.text.base}>
-          <b>Watches</b>
-        </text>
-        <text fg={context.theme.text.muted} onMouseUp={() => context.ui.dialog.clear()}>
-          esc
-        </text>
-      </box>
-      <box flexDirection="row" gap={2}>
-        <Show when={props.sessionID !== undefined}>
-          <text
-            fg={scope() === "session" ? context.theme.text.base : context.theme.text.muted}
-            onMouseUp={() => chooseScope("session")}
-          >
-            {scope() === "session" ? "[This session]" : "This session"}
-          </text>
-        </Show>
-        <text
-          fg={scope() === "all" ? context.theme.text.base : context.theme.text.muted}
-          onMouseUp={() => chooseScope("all")}
-        >
-          {scope() === "all" ? "[All sessions]" : "All sessions"}
-        </text>
-      </box>
+      <text fg={context.theme.text.base}>
+        <b>{filter() === "active" ? "Watches" : "Paused watches"}</b>
+      </text>
       <scrollbox
         ref={(node) => (scroll = node)}
         maxHeight={Math.max(1, Math.floor(dimensions().height * 0.65) - 5)}
@@ -267,9 +247,7 @@ function WatchesDialog(props: { sessionID: string | undefined }) {
         <Switch
           fallback={
             <text fg={context.theme.text.muted}>
-              {scope() === "session"
-                ? "No watches in this session."
-                : "No watches across sessions."}
+              {filter() === "active" ? "No watches" : "No paused watches"}
             </text>
           }
         >
@@ -295,15 +273,11 @@ function WatchesDialog(props: { sessionID: string | undefined }) {
             <Index each={groups()}>
               {(group, index) => (
                 <box marginTop={index === 0 ? 0 : 1}>
-                  <Show when={group().title}>
-                    {(title) => (
-                      <text fg={context.theme.text.base} wrapMode="word">
-                        <b>{title()}</b>
-                      </text>
-                    )}
-                  </Show>
+                  <text fg={context.theme.text.base} wrapMode="word">
+                    <b>{group().title}</b>
+                  </text>
                   <Index each={group().watches}>
-                    {(watch) => <WatchRow watch={watch()} indent={Boolean(group().title)} />}
+                    {(watch) => <WatchRow watch={watch()} now={partition().now} />}
                   </Index>
                 </box>
               )}
@@ -311,9 +285,13 @@ function WatchesDialog(props: { sessionID: string | undefined }) {
           </Match>
         </Switch>
       </scrollbox>
-      <text fg={context.theme.text.muted}>
-        {props.sessionID !== undefined ? "tab switch scope   " : ""}↑/↓ scroll
-      </text>
+      <Show when={partition()[filter() === "active" ? "paused" : "active"].length > 0}>
+        <text fg={context.theme.text.muted}>
+          {`ctrl+a ${filter() === "active" ? "paused" : "active"} (${
+            partition()[filter() === "active" ? "paused" : "active"].length
+          })`}
+        </text>
+      </Show>
     </box>
   );
 }
@@ -334,9 +312,7 @@ export default Plugin.define({
           palette: true,
           slash: { name: "watches" },
           run() {
-            const route = context.ui.router.current();
-            const sessionID = route.type === "session" ? route.sessionID : undefined;
-            context.ui.dialog.show(() => <WatchesDialog sessionID={sessionID} />);
+            context.ui.dialog.show(() => <WatchesDialog />);
             context.ui.dialog.set({ size: "large", centered: true });
           },
         },
