@@ -181,6 +181,7 @@ function WatchesDialog() {
   const context = usePlugin();
   const dimensions = useTerminalDimensions();
   const [filter, setFilter] = createSignal<Activity>("active");
+  const [titles, setTitles] = createSignal(new Map<string, string | undefined>());
   const result = useWatches(() => undefined);
   const partition = createMemo(() => {
     const value = result();
@@ -194,6 +195,25 @@ function WatchesDialog() {
     }
     return { ...lists, now };
   });
+  createEffect(() => {
+    for (const { sessionID } of partition()[filter()]) {
+      if (
+        sessionID === undefined ||
+        context.data.session.get(sessionID)?.title?.trim() ||
+        titles().has(sessionID)
+      )
+        continue;
+      setTitles((previous) => new Map(previous).set(sessionID, undefined));
+      void context.client.session
+        .get({ sessionID })
+        .then((session) =>
+          setTitles((previous) =>
+            new Map(previous).set(sessionID, session.title?.trim() || undefined),
+          ),
+        )
+        .catch(() => {});
+    }
+  });
   const groups = createMemo(() => {
     const watches = partition()[filter()];
     return Array.from(groupWatches(watches), ([id, watches]) => {
@@ -201,7 +221,7 @@ function WatchesDialog() {
       const title = context.data.session.get(id)?.title?.trim();
       const directory = watches[0]?.directory.split(/[\\/]/u).filter(Boolean).at(-1);
       return {
-        title: title || directory || id,
+        title: title || titles().get(id) || directory || id,
         watches,
       };
     });
