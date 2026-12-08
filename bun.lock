@@ -71,6 +71,7 @@
       "name": "oc-watches",
       "version": "0.2.0",
       "peerDependencies": {
+        "@opencode/client": "2.4.1",
         "@opencode/plugin": "2.4.1",
         "@opencode/schema": "2.4.1",
         "effect": "4.1.0",

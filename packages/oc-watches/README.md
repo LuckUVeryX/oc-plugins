@@ -1,11 +1,8 @@
 # oc-watches
 
 See active event watches and their expiration in the OpenCode session sidebar.
-The section appears by default when the sidebar is visible and the session has
-active watches.
-
-Open `/watches` to see active watches across all sessions on the connected
-server, with time left and soonest first. Press `ctrl+a` to show paused watches.
+The section appears by default when the sidebar is visible and the session or
+one of its subagent sessions has active watches.
 
 ## Install
 
@@ -26,7 +23,8 @@ and add the absolute path to `packages/oc-watches` to `plugins` in
 Configure [events-mcp](../events-mcp/README.md#opencode) on the OpenCode server
 and install `oc-watches` in the terminal. Ask the agent to watch a GitLab merge
 request or Lark thread. The agent creates an OpenCode event automation, which
-then appears in the sidebar of the session that created it.
+then appears in the sidebar of the session that created it and of every session
+above it in the subagent tree.
 
 ```text
 events-mcp delivers events to OpenCode
@@ -40,7 +38,6 @@ shows event automations backed by other MCP servers on the same OpenCode server.
 **Active** is the automation status. It does not indicate whether the event
 stream is currently connected.
 
-A slow refresh is retried before the list shows as unavailable. If OpenCode
-returns watches in a shape this version cannot read, the plugin stops
-refreshing, the sidebar points to `/watches`, and the dialog shows the error.
-Update the plugin to fix it.
+A slow refresh is retried before the section hides. If OpenCode returns watches
+in a shape this version cannot read, the plugin stops refreshing and the sidebar
+asks you to update the plugin.
