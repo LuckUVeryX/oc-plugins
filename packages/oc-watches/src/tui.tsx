@@ -42,6 +42,11 @@ function isWatch(automation: AutomationRow): automation is Watch {
   return automation.trigger.type === "event" && automation.status !== "done";
 }
 
+// Listing every automation is slow on servers with a long history, so reopening a view
+// shows the last list while the refresh runs.
+const lastReady = new Map<string | undefined, WatchList>();
+const [fetched, setFetched] = createSignal(new Map<string, FetchedSession>());
+
 function useWatches(sessionID: () => string | undefined) {
   const context = usePlugin();
   const [result, setResult] = createSignal<WatchList>({ kind: "loading" });
@@ -65,14 +70,19 @@ function useWatches(sessionID: () => string | undefined) {
           UnknownError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
           TimeoutError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
         }),
-        Effect.tap((value) => Effect.sync(() => setResult(value))),
+        Effect.tap((value) =>
+          Effect.sync(() => {
+            if (value.kind === "ready") lastReady.set(id, value);
+            setResult(value);
+          }),
+        ),
         Effect.repeat(Schedule.spaced(refreshMs)),
         Effect.catchTag("SchemaError", (e) =>
           Effect.sync(() => setResult({ kind: "incompatible", detail: e.message })),
         ),
       );
 
-      setResult({ kind: "loading" });
+      setResult(lastReady.get(id) ?? { kind: "loading" });
       const fiber = Effect.runFork(refresh);
       onCleanup(() => {
         Effect.runFork(Fiber.interrupt(fiber));
@@ -183,7 +193,6 @@ function WatchesDialog() {
   const context = usePlugin();
   const dimensions = useTerminalDimensions();
   const [filter, setFilter] = createSignal<Activity>("active");
-  const [fetched, setFetched] = createSignal(new Map<string, FetchedSession>());
   const session = (sessionID: string) =>
     context.data.session.get(sessionID) ?? fetched().get(sessionID);
   const result = useWatches(() => undefined);
@@ -192,12 +201,17 @@ function WatchesDialog() {
     if (value.kind !== "ready") return;
     for (const { sessionID } of value.watches) {
       if (sessionID === undefined || session(sessionID)) continue;
-      const record = (info: FetchedSession) =>
-        setFetched((previous) => new Map(previous).set(sessionID, info));
+      const record = (info: FetchedSession | undefined) =>
+        setFetched((previous) => {
+          const next = new Map(previous);
+          if (info === undefined) next.delete(sessionID);
+          else next.set(sessionID, info);
+          return next;
+        });
       record("loading");
-      void context.client.session.get({ sessionID }).then(record, (error) => {
-        if (isSessionNotFoundError(error)) record("deleted");
-      });
+      void context.client.session
+        .get({ sessionID })
+        .then(record, (error) => record(isSessionNotFoundError(error) ? "deleted" : undefined));
     }
   });
   const isDeletedOrArchived = (sessionID: string | undefined) => {
