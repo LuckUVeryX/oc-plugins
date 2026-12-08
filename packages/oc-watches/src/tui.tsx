@@ -1,3 +1,4 @@
+import { isSessionNotFoundError, type SessionInfo } from "@opencode/client";
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import { Automation } from "@opencode/schema/automation";
 import type { ScrollBoxRenderable } from "@opentui/core";
@@ -31,6 +32,7 @@ type WatchList =
   | { kind: "ready"; watches: Watch[] }
   | { kind: "incompatible"; detail: string };
 type Activity = Watch["status"];
+type FetchedSession = SessionInfo | "loading" | "deleted";
 
 function notExpired(watch: Watch, now: number) {
   return watch.expires === undefined || watch.expires > now;
@@ -181,49 +183,49 @@ function WatchesDialog() {
   const context = usePlugin();
   const dimensions = useTerminalDimensions();
   const [filter, setFilter] = createSignal<Activity>("active");
-  const [titles, setTitles] = createSignal(new Map<string, string | undefined>());
+  const [fetched, setFetched] = createSignal(new Map<string, FetchedSession>());
+  const session = (sessionID: string) =>
+    context.data.session.get(sessionID) ?? fetched().get(sessionID);
   const result = useWatches(() => undefined);
+  createEffect(() => {
+    const value = result();
+    if (value.kind !== "ready") return;
+    for (const { sessionID } of value.watches) {
+      if (sessionID === undefined || session(sessionID)) continue;
+      const record = (info: FetchedSession) =>
+        setFetched((previous) => new Map(previous).set(sessionID, info));
+      record("loading");
+      void context.client.session.get({ sessionID }).then(record, (error) => {
+        if (isSessionNotFoundError(error)) record("deleted");
+      });
+    }
+  });
+  const isDeletedOrArchived = (sessionID: string | undefined) => {
+    if (sessionID === undefined) return false;
+    const info = session(sessionID);
+    return info === "deleted" || (typeof info === "object" && info.time.archived !== undefined);
+  };
   const partition = createMemo(() => {
     const value = result();
     const now = Date.now();
     const lists: Record<Activity, Watch[]> = { active: [], paused: [] };
     if (value.kind === "ready") {
       for (const watch of value.watches) {
-        if (notExpired(watch, now)) lists[watch.status].push(watch);
+        if (!isDeletedOrArchived(watch.sessionID) && notExpired(watch, now))
+          lists[watch.status].push(watch);
       }
       lists.active.sort((a, b) => (a.expires ?? Infinity) - (b.expires ?? Infinity));
     }
     return { ...lists, now };
   });
-  createEffect(() => {
-    for (const { sessionID } of partition()[filter()]) {
-      if (
-        sessionID === undefined ||
-        context.data.session.get(sessionID)?.title?.trim() ||
-        titles().has(sessionID)
-      )
-        continue;
-      setTitles((previous) => new Map(previous).set(sessionID, undefined));
-      void context.client.session
-        .get({ sessionID })
-        .then((session) =>
-          setTitles((previous) =>
-            new Map(previous).set(sessionID, session.title?.trim() || undefined),
-          ),
-        )
-        .catch(() => {});
-    }
-  });
   const groups = createMemo(() => {
     const watches = partition()[filter()];
     return Array.from(groupWatches(watches), ([id, watches]) => {
       if (id === undefined) return { title: "No session", watches };
-      const title = context.data.session.get(id)?.title?.trim();
+      const info = session(id);
+      const title = typeof info === "object" ? info.title?.trim() : undefined;
       const directory = watches[0]?.directory.split(/[\\/]/u).filter(Boolean).at(-1);
-      return {
-        title: title || titles().get(id) || directory || id,
-        watches,
-      };
+      return { title: title || directory || id, watches };
     });
   });
 

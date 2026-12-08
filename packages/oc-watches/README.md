@@ -6,6 +6,7 @@ active watches.
 
 Open `/watches` to see active watches across all sessions on the connected
 server, with time left and soonest first. Press `ctrl+a` to show paused watches.
+Watches of deleted or archived sessions are hidden.
 
 ## Install
 
