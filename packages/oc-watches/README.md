@@ -32,7 +32,8 @@ events-mcp delivers events to OpenCode
   oc-watches reads the automation through the connected OpenCode server
 ```
 
-The TUI plugin uses Effect to refresh the watch list while a view is open.
+The TUI plugin reads the watch list when an agent run in the session tree ends,
+and every 30 seconds.
 OpenCode keeps running the automation after the view closes. The plugin also
 shows event automations backed by other MCP servers on the same OpenCode server.
 **Active** is the automation status. It does not indicate whether the event

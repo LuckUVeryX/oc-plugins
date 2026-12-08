@@ -4,7 +4,12 @@ import { Automation } from "@opencode/schema/automation";
 import { Cause, Duration, Effect, Fiber, Schedule, Schema } from "effect";
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show } from "solid-js";
 
-const refreshMs = 5_000;
+const refreshMs = 30_000;
+const runEnded = [
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+] as const;
 const decodeAutomationList = Schema.decodeUnknownEffect(
   Schema.Array(Schema.toEncoded(Automation.Info)),
 );
@@ -81,8 +86,16 @@ function useWatches(sessionIDs: () => string[]) {
       );
 
       if (previous?.[0] !== ids[0]) setResult({ kind: "loading" });
-      const fiber = Effect.runFork(refresh);
+      let fiber = Effect.runFork(refresh);
+      // Agents change watches during a run, so read them when a run in the tree ends.
+      const restart = (event: { data: { sessionID: string } }) => {
+        if (!ids.includes(event.data.sessionID)) return;
+        Effect.runFork(Fiber.interrupt(fiber));
+        fiber = Effect.runFork(refresh);
+      };
+      const stops = runEnded.map((type) => context.data.on(type, restart));
       onCleanup(() => {
+        stops.forEach((stop) => stop());
         Effect.runFork(Fiber.interrupt(fiber));
       });
     }),
