@@ -1,6 +1,6 @@
 {
   "name": "oc-idle",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Idle session compaction for OpenCode, built with Effect v4",
   "files": [
