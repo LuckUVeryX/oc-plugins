@@ -109,11 +109,7 @@ const buildServer = (options: ServerOptions): McpServer => {
         .flat()
         .join("\n\n"),
       delivery: ["push"],
-      inputSchema: targetSchemaDocument(
-        event.target === undefined
-          ? undefined
-          : { description: event.target.description, required: true },
-      ),
+      inputSchema: targetSchemaDocument(event.target),
       // OpenCode drops an event that fails this schema, and the source schemas are generated,
       // so they only document the payload.
       payloadSchema: { anyOf: [event.payload, { type: "object" }] },

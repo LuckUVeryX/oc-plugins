@@ -80,11 +80,9 @@ export const runWatch = Effect.fn("Watch.run")(function* (
     const firstHealthAnnounced = yield* Latch.make();
     return yield* Effect.raceFirst(
       feed.events.pipe(
-        Stream.runForEach((event) =>
-          firstHealthAnnounced.await.pipe(Effect.andThen(deliver(event))),
-        ),
+        Stream.runForEach((event) => firstHealthAnnounced.whenOpen(deliver(event))),
         Effect.as("Events stopped arriving. Arm a new watch"),
-        Effect.catch((failure: SourceError | StepFailed) => Effect.succeed(failure.message)),
+        Effect.catch((failure) => Effect.succeed(failure.message)),
       ),
       feed.health.pipe(
         Stream.runForEach((value) =>

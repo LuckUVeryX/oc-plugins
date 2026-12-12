@@ -6,7 +6,7 @@ import type { Source } from "../source/contract.ts";
 export type Send = (notification: {
   readonly method: string;
   readonly params: Record<string, unknown>;
-}) => Effect.Effect<void>;
+}) => Effect.Effect<void, WakeFailed>;
 
 /** A harness could not deliver a wake, so the watch cannot continue. */
 export class WakeFailed extends Schema.TaggedError<WakeFailed>()("Harness.WakeFailed", {
