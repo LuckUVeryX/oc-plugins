@@ -2,6 +2,7 @@ import { choice, expect, host, test } from "@anomaly/tear/mbt";
 import {
   DateTime,
   Effect,
+  Equal,
   Exit,
   Fiber,
   ManagedRuntime,
@@ -20,9 +21,10 @@ import {
 import { Feeds } from "../../src/watch/feeds.ts";
 import { runWatch } from "../../src/watch/watch.ts";
 
-type Action = { op: "start" | "cancel" | "publish" };
+type Action = { op: "start"; project: number } | { op: "cancel" } | { op: "publish" };
 
 interface Watch {
+  project: number;
   fiber: Fiber.Fiber<string, SourceError>;
   expected: string[];
   received: Set<string>;
@@ -31,7 +33,7 @@ interface Watch {
 const open = () => {
   const runtime = ManagedRuntime.make(Feeds.layer);
   const watches: Watch[] = [];
-  const subscriptions = new Set<Queue.Queue<Event>>();
+  const subscriptions = new Map<Queue.Queue<Event>, number>();
   const mixed = new Scheduler.MixedScheduler();
   const dispatcher = mixed.makeDispatcher();
   const scheduler: Scheduler.Scheduler = {
@@ -44,18 +46,20 @@ const open = () => {
   let published = 0;
   const duplicates: string[] = [];
   const late: string[] = [];
+  const misrouted: string[] = [];
   const eventType: EventType = {
     name: "test.shared",
     description: "Shared source",
     payload: {},
-    subscribe: () =>
+    subscribe: ({ project }) =>
       Effect.acquireRelease(
         Effect.gen(function* () {
           const attempt = ++attempts;
           yield* Effect.yieldNow;
           if (attempt === 1) return yield* outage;
           const queue = yield* Queue.unbounded<Event>();
-          subscriptions.add(queue);
+          if (typeof project !== "number") return yield* Effect.die("Missing project");
+          subscriptions.set(queue, project);
           return queue;
         }),
         (queue) =>
@@ -71,35 +75,40 @@ const open = () => {
   };
 
   return {
-    async act({ op }: Action) {
-      if (op === "publish") {
+    async act(action: Action) {
+      if (action.op === "publish") {
         const id = String(++published);
-        const event = { id, occurredAt: DateTime.makeUnsafe(0), payload: {} };
         for (const watch of watches) watch.expected.push(id);
-        for (const queue of subscriptions) {
+        // Event IDs are unique within a project, not across projects.
+        for (const [queue, project] of subscriptions) {
+          const event = { id, occurredAt: DateTime.makeUnsafe(0), payload: { project } };
           // The source can retry the same event.
           Queue.offerUnsafe(queue, event);
           Queue.offerUnsafe(queue, event);
         }
         return;
       }
-      if (op === "cancel") {
+      if (action.op === "cancel") {
         const watch = watches.shift();
         if (watch) await Effect.runPromise(Fiber.interrupt(watch.fiber));
         return;
       }
+      const { project } = action;
       const started = Promise.withResolvers<"active" | "unavailable" | "unexpected exit">();
       const received = new Set<string>();
       let finished = false;
       const watch = runtime.runFork(
         runWatch({
           eventType,
-          params: { project: 1 },
+          params: { project },
           eventTimeoutSeconds: 1,
           notify: (message) =>
             Effect.sync(() => {
               if (message.type === "active") started.resolve("active");
               if (message.type === "event") {
+                const data = message.data;
+                if (!Equal.equals(data, { project }))
+                  misrouted.push(`project ${project} received ${JSON.stringify(data)}`);
                 if (finished) late.push(message.eventId);
                 if (received.has(message.eventId)) duplicates.push(message.eventId);
                 received.add(message.eventId);
@@ -118,17 +127,18 @@ const open = () => {
         );
       });
       const status = await started.promise;
-      if (status === "active") watches.push({ fiber: watch, received, expected: [] });
+      if (status === "active") watches.push({ project, fiber: watch, received, expected: [] });
       return status;
     },
     observe() {
       // Drain queued deliveries before checking watches that survived the round.
       dispatcher.flush();
       return {
-        watches: watches.length,
+        projects: [...new Set(watches.map((watch) => watch.project))].sort(),
         attempts,
         stopped: watches.filter((watch) => watch.fiber.pollUnsafe() !== undefined).length,
-        subscriptions: subscriptions.size,
+        subscriptions: [...subscriptions.values()].sort(),
+        misrouted: [...misrouted],
         missing: watches.flatMap(({ expected, received }) =>
           expected.filter((id) => !received.has(id)),
         ),
@@ -156,13 +166,14 @@ export default test<Action, {}, { server: typeof server }>({
   maxSteps: 12,
   concurrency: 2,
   choices: (w) =>
-    w.snapshots.server.watches
+    w.snapshots.server.projects.length
       ? [
-          choice<Action>({ op: "start" }),
+          choice<Action>({ op: "start", project: 1 }),
+          choice<Action>({ op: "start", project: 2 }),
           choice<Action>({ op: "cancel" }),
           choice<Action>({ op: "publish" }),
         ]
-      : [choice<Action>({ op: "start" })],
+      : [choice<Action>({ op: "start", project: 1 })],
   act: (w, action) => {
     w.hosts.server.send(action);
   },
@@ -174,9 +185,10 @@ export default test<Action, {}, { server: typeof server }>({
   },
   check(w) {
     if (w.step === 1) expect(w.snapshots.server.attempts, "one shared failed attempt").toEqual(1);
-    const { watches, stopped, subscriptions } = w.snapshots.server;
+    const { projects, stopped, subscriptions, misrouted } = w.snapshots.server;
     expect(stopped, "uncancelled watches stay running").toEqual(0);
-    expect(subscriptions, "one subscription until the last cancellation").toEqual(watches ? 1 : 0);
+    expect(subscriptions, "one subscription per watched project").toEqual(projects);
+    expect(misrouted, "events stay in their project").toEqual([]);
     expect(w.snapshots.server.missing, "surviving watches receive every event").toEqual([]);
     expect(w.snapshots.server.duplicates, "each watch receives an event only once").toEqual([]);
     expect(w.snapshots.server.late, "no deliveries after cancellation").toEqual([]);
