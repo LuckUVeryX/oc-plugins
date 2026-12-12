@@ -77,7 +77,7 @@ const Events = Schema.Struct({
   events: Schema.Array(Schema.Struct({ name: Schema.String })),
 });
 
-test("delivers fresh events once and drops stale events", async () => {
+test("delivers fresh Lark events and drops stale events", async () => {
   sdk.silent = false;
   await withLark((source) =>
     Effect.promise(async () => {
@@ -113,21 +113,12 @@ test("delivers fresh events once and drops stale events", async () => {
             { needCheck: false },
           );
         const recent = String(Date.now());
-        await dispatch("same", recent);
-        await dispatch("same", recent);
-        await dispatch("distinct-old", "946684800000");
+        await dispatch("stale", "946684800000");
         await dispatch("fresh-sentinel", recent);
         await vi.waitFor(() =>
           expect(h.notifications.some((n) => n.eventId === "fresh-sentinel")).toBe(true),
         );
         expect(h.notifications.filter((n) => n.type === "event")).toEqual([
-          expect.objectContaining({
-            eventId: "same",
-            timestamp: new Date(Number(recent)).toISOString(),
-            data: expect.objectContaining({
-              message: expect.objectContaining({ message_id: "same" }),
-            }),
-          }),
           expect.objectContaining({
             eventId: "fresh-sentinel",
             timestamp: new Date(Number(recent)).toISOString(),

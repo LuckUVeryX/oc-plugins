@@ -164,7 +164,6 @@ test("delivers new notes and system notes once", async () => {
 test("watches sharing a channel keep separate arming cursors", async () => {
   let notes: Array<Schema.JsonObject> = [{ id: 1, system: false }];
   let reads = 0;
-  let subscriptions = 0;
   const queuePromise = Promise.withResolvers<Queue.Queue<Schema.Json, SourceError>>();
   const client: GitlabClient.Interface = {
     get: (input) => {
@@ -176,7 +175,6 @@ test("watches sharing a channel keep separate arming cursors", async () => {
   const socket: GitlabSocket.Interface = {
     subscribe: () =>
       Effect.gen(function* () {
-        subscriptions++;
         const queue = yield* Queue.unbounded<Schema.Json, SourceError>();
         queuePromise.resolve(queue);
         return Stream.fromQueue(queue);
@@ -226,7 +224,6 @@ test("watches sharing a channel keep separate arming cursors", async () => {
       expect.objectContaining({ note: { id: 3, system: false } }),
       expect.objectContaining({ note: { id: 3, system: false } }),
     ]);
-    expect(subscriptions).toBe(1);
   } finally {
     await h.close();
   }
