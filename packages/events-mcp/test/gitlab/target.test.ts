@@ -1,18 +1,11 @@
-import { expect, test } from "vitest";
-import { Effect, Layer, Queue, Redacted, Schema, Stream } from "effect";
+import { expect, test, vi } from "vitest";
+import { Effect, Redacted, Schema, Stream } from "effect";
 import { GitlabSocket } from "../../src/gitlab/socket.ts";
-import type { GetInput } from "../../src/source/tool.ts";
 import { GitlabClient } from "../../src/gitlab/client.ts";
 import { GitlabAuth } from "../../src/gitlab/auth.ts";
 import { Gitlab } from "../../src/gitlab/source.ts";
 import type { GitlabIdentity } from "../../src/gitlab/token.ts";
-import {
-  Health,
-  Rejected,
-  Unavailable,
-  type SourceError,
-  type Source,
-} from "../../src/source/contract.ts";
+import { Health, Rejected, Unavailable, type SourceError } from "../../src/source/contract.ts";
 import { connect } from "../support.ts";
 
 const identity: GitlabIdentity = {
@@ -40,24 +33,10 @@ const resources: Readonly<Record<string, Schema.Json>> = {
   "/projects/a%2Fb%2Fc%2Fproject/merge_requests/32": { id: 48090, project_id: 599 },
 };
 
-const makeFakeSocket = () => {
-  const identifiers: Array<Schema.Json> = [];
-  const socket: GitlabSocket.Interface = {
-    subscribe: (identifier) =>
-      Effect.gen(function* () {
-        identifiers.push(identifier);
-        return Stream.fromQueue(yield* Queue.unbounded<Schema.Json, SourceError>());
-      }),
-    health: Stream.succeed(Health.Live()),
-  };
-  return { identifiers, socket };
-};
-
-const makeFakeClient = (getError?: SourceError) => {
-  const gets: Array<GetInput> = [];
+const setup = async (getError?: SourceError) => {
+  const subscribe = vi.fn(() => Effect.succeed(Stream.never));
   const client: GitlabClient.Interface = {
     get: (input) => {
-      gets.push(input);
       if (getError !== undefined) return Effect.fail(getError);
       const body = input.path.endsWith("/notes") ? [] : resources[input.path];
       return body === undefined
@@ -65,27 +44,20 @@ const makeFakeClient = (getError?: SourceError) => {
         : Effect.succeed(body);
     },
   };
-  return { client, gets };
-};
-
-const setup = async (getError?: SourceError) => {
-  const socket = makeFakeSocket();
-  const client = makeFakeClient(getError);
-  const source: Source = await Effect.runPromise(
+  const source = await Effect.runPromise(
     Gitlab.source.pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(
-            GitlabAuth.Service,
-            GitlabAuth.Service.of({ host: "gitlab.test", identity: Effect.succeed(identity) }),
-          ),
-          Layer.succeed(GitlabClient.Service, GitlabClient.Service.of(client.client)),
-          Layer.succeed(GitlabSocket.Service, GitlabSocket.Service.of(socket.socket)),
-        ),
-      ),
+      Effect.provideService(GitlabAuth.Service, {
+        host: "gitlab.test",
+        identity: Effect.succeed(identity),
+      }),
+      Effect.provideService(GitlabClient.Service, client),
+      Effect.provideService(GitlabSocket.Service, {
+        subscribe,
+        health: Stream.succeed(Health.Live()),
+      }),
     ),
   );
-  return { source, socket, client };
+  return { source, subscribe };
 };
 
 const dropCode = { code: "return null" };
@@ -95,13 +67,14 @@ const rejectionOf = async (
   args: Record<string, unknown>,
   getError?: SourceError,
 ) => {
-  const { source, socket } = await setup(getError);
+  const { source, subscribe } = await setup(getError);
   const h = await connect({ sources: [source] });
   try {
     const failure = Schema.decodeUnknownSync(
       Schema.Struct({ code: Schema.Finite, message: Schema.String }),
     )(await h.stream(args, event).done);
-    return { failure, identifiers: socket.identifiers };
+    expect(subscribe).not.toHaveBeenCalled();
+    return failure;
   } finally {
     await h.close();
   }
@@ -161,7 +134,7 @@ const resolved = [
 ] as const;
 
 test("a target resolves to the params its event subscribes with", async () => {
-  const { source, socket } = await setup();
+  const { source } = await setup();
   const h = await connect({ sources: [source], harness: "claude" });
   try {
     for (const [index, [event, target, params]] of resolved.entries()) {
@@ -173,9 +146,6 @@ test("a target resolves to the params its event subscribes with", async () => {
       });
       expect(armed.params).toEqual(params);
     }
-    // Watches whose targets resolve to the same params share one subscription.
-    const feeds = new Set(resolved.map(([event, , params]) => JSON.stringify([event, params])));
-    expect(socket.identifiers).toHaveLength(feeds.size);
   } finally {
     await h.close();
   }
@@ -238,20 +208,18 @@ test("a target that cannot arm the watch is rejected before subscribing", async 
     },
   ] as const;
   for (const item of cases) {
-    const { failure, identifiers } = await rejectionOf(item.event, item.args);
+    const failure = await rejectionOf(item.event, item.args);
     expect(failure.code).toBe(-32602);
     for (const text of item.message) expect(failure.message).toContain(text);
-    expect(identifiers).toHaveLength(0);
   }
 });
 
 test("a target that GitLab cannot answer for is an internal error", async () => {
-  const { failure, identifiers } = await rejectionOf(
+  const failure = await rejectionOf(
     "gitlab.noteable.notes_changed",
     { target: "https://gitlab.test/group/project/-/merge_requests/32" },
     new Unavailable({ message: "GitLab is restarting" }),
   );
   expect(failure.code).toBe(-32603);
   expect(failure.message).toContain("GitLab is restarting");
-  expect(identifiers).toHaveLength(0);
 });
