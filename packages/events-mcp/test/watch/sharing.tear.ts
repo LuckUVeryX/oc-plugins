@@ -1,6 +1,22 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
-import { DateTime, Effect, Fiber, ManagedRuntime, Queue, Scheduler, Stream } from "effect";
-import { Health, type Event, type EventType, type SourceError } from "../../src/source/contract.ts";
+import {
+  DateTime,
+  Effect,
+  Exit,
+  Fiber,
+  ManagedRuntime,
+  Option,
+  Queue,
+  Scheduler,
+  Stream,
+} from "effect";
+import {
+  Health,
+  Unavailable,
+  type Event,
+  type EventType,
+  type SourceError,
+} from "../../src/source/contract.ts";
 import { Feeds } from "../../src/watch/feeds.ts";
 import { runWatch } from "../../src/watch/watch.ts";
 
@@ -23,6 +39,8 @@ const open = () => {
     shouldYield: (fiber) => mixed.shouldYield(fiber),
     makeDispatcher: () => dispatcher,
   };
+  let attempts = 0;
+  const outage = new Unavailable({ message: "Source restarting" });
   let published = 0;
   const duplicates: string[] = [];
   const late: string[] = [];
@@ -33,7 +51,9 @@ const open = () => {
     subscribe: () =>
       Effect.acquireRelease(
         Effect.gen(function* () {
+          const attempt = ++attempts;
           yield* Effect.yieldNow;
+          if (attempt === 1) return yield* outage;
           const queue = yield* Queue.unbounded<Event>();
           subscriptions.add(queue);
           return queue;
@@ -68,7 +88,7 @@ const open = () => {
         if (watch) await Effect.runPromise(Fiber.interrupt(watch.fiber));
         return;
       }
-      const active = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<"active" | "unavailable" | "unexpected exit">();
       const received = new Set<string>();
       let finished = false;
       const watch = runtime.runFork(
@@ -78,7 +98,7 @@ const open = () => {
           eventTimeoutSeconds: 1,
           notify: (message) =>
             Effect.sync(() => {
-              if (message.type === "active") active.resolve();
+              if (message.type === "active") started.resolve("active");
               if (message.type === "event") {
                 if (finished) late.push(message.eventId);
                 if (received.has(message.eventId)) duplicates.push(message.eventId);
@@ -88,18 +108,25 @@ const open = () => {
         }),
         { scheduler },
       );
-      watch.addObserver(() => {
+      watch.addObserver((exit) => {
         finished = true;
-        active.reject(new Error("Watch exited before becoming active"));
+        const error = Option.getOrUndefined(Exit.findErrorOption(exit));
+        started.resolve(
+          error instanceof Unavailable && error.message === outage.message
+            ? "unavailable"
+            : "unexpected exit",
+        );
       });
-      await active.promise;
-      watches.push({ fiber: watch, received, expected: [] });
+      const status = await started.promise;
+      if (status === "active") watches.push({ fiber: watch, received, expected: [] });
+      return status;
     },
     observe() {
       // Drain queued deliveries before checking watches that survived the round.
       dispatcher.flush();
       return {
         watches: watches.length,
+        attempts,
         stopped: watches.filter((watch) => watch.fiber.pollUnsafe() !== undefined).length,
         subscriptions: subscriptions.size,
         missing: watches.flatMap(({ expected, received }) =>
@@ -139,7 +166,14 @@ export default test<Action, {}, { server: typeof server }>({
   act: (w, action) => {
     w.hosts.server.send(action);
   },
+  reply(_, sent, reply) {
+    if (sent.action.op !== "start") return;
+    if (sent.step === 1)
+      expect(reply, "all initial starts report the outage").toEqual("unavailable");
+    else expect(reply, "starts recover after the outage").toEqual("active");
+  },
   check(w) {
+    if (w.step === 1) expect(w.snapshots.server.attempts, "one shared failed attempt").toEqual(1);
     const { watches, stopped, subscriptions } = w.snapshots.server;
     expect(stopped, "uncancelled watches stay running").toEqual(0);
     expect(subscriptions, "one subscription until the last cancellation").toEqual(watches ? 1 : 0);
