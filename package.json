@@ -14,7 +14,8 @@
     "format:check": "oxfmt --check .",
     "lint": "oxlint --deny-warnings .",
     "typecheck": "bun run --filter './packages/*' typecheck",
-    "test": "bun run test:tooling && bun run --filter './packages/*' test",
+    "test": "bun run test:tooling && bun run --filter './packages/*' test && bun run test:tear",
+    "test:tear": "tear test packages/events-mcp/test/watch/sharing.tear.ts --runs 200",
     "test:tooling": "bun test scripts/metadata.test.mjs",
     "test:install": "bun scripts/test-install.mjs",
     "check": "bun run check:metadata && bun run format:check && bun run lint && bun run typecheck && bun run test"
