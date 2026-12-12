@@ -235,7 +235,7 @@ const connection = (socket: net.Socket, hub: Hub) => {
         socket.unref();
         yield* Effect.logInfo(`replacing hub ${version} for ${hello.name} ${hello.version}`);
         yield* Deferred.succeed(hub.idle, undefined);
-        yield* Effect.never;
+        return yield* Effect.never;
       }
       if (hello.name === "opencode") {
         yield* Effect.addFinalizer(() =>
@@ -372,8 +372,14 @@ export const main = () => {
     const service = yield* Service;
     yield* service.done;
   }).pipe(
-    Effect.provide(layer.pipe(Layer.provide(CoreLayer))),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ preserveEmptyStrings: true }))),
+    Effect.provide(
+      layer.pipe(
+        Layer.provide(CoreLayer),
+        Layer.provideMerge(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ preserveEmptyStrings: true })),
+        ),
+      ),
+    ),
     Effect.provideService(Logger.LogToStderr, true),
     Effect.scoped,
   );

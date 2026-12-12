@@ -132,7 +132,7 @@ const startCable = async (
           backoff: options.backoff ?? Schedule.spaced("10 millis"),
         });
         ready.resolve(socket);
-        yield* Effect.never;
+        return yield* Effect.never;
       }),
     ),
   );
@@ -149,7 +149,7 @@ const hold = async (socket: GitlabSocket.Interface, identifier: ChannelIdentifie
           Stream.runForEach((message) => Queue.offer(messages, message)),
           Effect.forkScoped,
         );
-        yield* Effect.never;
+        return yield* Effect.never;
       }),
     ),
   );

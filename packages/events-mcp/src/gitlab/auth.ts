@@ -18,7 +18,7 @@ export const layer = Layer.effect(
       Config.withDefault("gitlab.com"),
       Effect.orDie,
     );
-    if (host.trim() === "") yield* Effect.die(new Error("GITLAB_HOST must not be empty"));
+    if (host.trim() === "") return yield* Effect.die(new Error("GITLAB_HOST must not be empty"));
     const identity = yield* Effect.cachedWithTTL(
       resolveIdentity(host).pipe(Effect.provideService(HttpClient.HttpClient, http)),
       (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
