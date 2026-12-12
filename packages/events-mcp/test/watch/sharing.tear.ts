@@ -5,6 +5,7 @@ import {
   Equal,
   Exit,
   Fiber,
+  Latch,
   ManagedRuntime,
   Option,
   Queue,
@@ -21,10 +22,15 @@ import {
 import { Feeds } from "../../src/watch/feeds.ts";
 import { runWatch } from "../../src/watch/watch.ts";
 
-type Action = { op: "start"; project: number } | { op: "cancel" } | { op: "publish" };
+type Action =
+  | { op: "start"; project: number }
+  | { op: "cancel" }
+  | { op: "publish" }
+  | { op: "burst" };
 
 interface Watch {
   project: number;
+  delivery: Latch.Latch;
   fiber: Fiber.Fiber<string, SourceError>;
   expected: string[];
   received: Set<string>;
@@ -74,19 +80,44 @@ const open = () => {
       ),
   };
 
+  const publish = () => {
+    const id = String(++published);
+    for (const watch of watches) watch.expected.push(id);
+    // Event IDs are unique within a project, not across projects.
+    for (const [queue, project] of subscriptions) {
+      const event = { id, occurredAt: DateTime.makeUnsafe(0), payload: { project } };
+      // The source can retry the same event.
+      Queue.offerUnsafe(queue, event);
+      Queue.offerUnsafe(queue, event);
+    }
+  };
+
+  const missing = ({ expected, received }: Watch) => expected.filter((id) => !received.has(id));
+  const sharedWatch = () =>
+    watches.find((watch) =>
+      watches.some((other) => other !== watch && other.project === watch.project),
+    );
+
   return {
     async act(action: Action) {
       if (action.op === "publish") {
-        const id = String(++published);
-        for (const watch of watches) watch.expected.push(id);
-        // Event IDs are unique within a project, not across projects.
-        for (const [queue, project] of subscriptions) {
-          const event = { id, occurredAt: DateTime.makeUnsafe(0), payload: { project } };
-          // The source can retry the same event.
-          Queue.offerUnsafe(queue, event);
-          Queue.offerUnsafe(queue, event);
-        }
+        publish();
         return;
+      }
+      if (action.op === "burst") {
+        const slow = sharedWatch();
+        if (!slow) return [];
+        slow.delivery.closeUnsafe();
+        try {
+          for (let i = 0; i < 4; i++) {
+            publish();
+            // Separate stream batches so one blocked consumer can fill its buffer.
+            dispatcher.flush();
+          }
+          return watches.filter((watch) => watch !== slow).flatMap(missing);
+        } finally {
+          slow.delivery.openUnsafe();
+        }
       }
       if (action.op === "cancel") {
         const watch = watches.shift();
@@ -94,6 +125,7 @@ const open = () => {
         return;
       }
       const { project } = action;
+      const delivery = Latch.makeUnsafe(true);
       const started = Promise.withResolvers<"active" | "unavailable" | "unexpected exit">();
       const received = new Set<string>();
       let finished = false;
@@ -103,17 +135,19 @@ const open = () => {
           params: { project },
           eventTimeoutSeconds: 1,
           notify: (message) =>
-            Effect.sync(() => {
-              if (message.type === "active") started.resolve("active");
-              if (message.type === "event") {
-                const data = message.data;
-                if (!Equal.equals(data, { project }))
-                  misrouted.push(`project ${project} received ${JSON.stringify(data)}`);
-                if (finished) late.push(message.eventId);
-                if (received.has(message.eventId)) duplicates.push(message.eventId);
-                received.add(message.eventId);
-              }
-            }),
+            delivery.whenOpen(
+              Effect.sync(() => {
+                if (message.type === "active") started.resolve("active");
+                if (message.type === "event") {
+                  const data = message.data;
+                  if (!Equal.equals(data, { project }))
+                    misrouted.push(`project ${project} received ${JSON.stringify(data)}`);
+                  if (finished) late.push(message.eventId);
+                  if (received.has(message.eventId)) duplicates.push(message.eventId);
+                  received.add(message.eventId);
+                }
+              }),
+            ),
         }),
         { scheduler },
       );
@@ -127,7 +161,8 @@ const open = () => {
         );
       });
       const status = await started.promise;
-      if (status === "active") watches.push({ project, fiber: watch, received, expected: [] });
+      if (status === "active")
+        watches.push({ project, delivery, fiber: watch, received, expected: [] });
       return status;
     },
     observe() {
@@ -135,13 +170,12 @@ const open = () => {
       dispatcher.flush();
       return {
         projects: [...new Set(watches.map((watch) => watch.project))].sort(),
+        shared: sharedWatch() !== undefined,
         attempts,
         stopped: watches.filter((watch) => watch.fiber.pollUnsafe() !== undefined).length,
         subscriptions: [...subscriptions.values()].sort(),
         misrouted: [...misrouted],
-        missing: watches.flatMap(({ expected, received }) =>
-          expected.filter((id) => !received.has(id)),
-        ),
+        missing: watches.flatMap(missing),
         duplicates: [...duplicates],
         late: [...late],
       };
@@ -172,12 +206,15 @@ export default test<Action, {}, { server: typeof server }>({
           choice<Action>({ op: "start", project: 2 }),
           choice<Action>({ op: "cancel" }),
           choice<Action>({ op: "publish" }),
+          ...(w.snapshots.server.shared ? [choice<Action>({ op: "burst" })] : []),
         ]
       : [choice<Action>({ op: "start", project: 1 })],
   act: (w, action) => {
     w.hosts.server.send(action);
   },
   reply(_, sent, reply) {
+    if (sent.action.op === "burst")
+      expect(reply, "a blocked watch does not stall its peers").toEqual([]);
     if (sent.action.op !== "start") return;
     if (sent.step === 1)
       expect(reply, "all initial starts report the outage").toEqual("unavailable");
