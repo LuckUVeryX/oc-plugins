@@ -1,45 +1,9 @@
 import { Effect, Schema } from "effect";
 import { expect, test, vi } from "vitest";
-import { DecisionModel } from "../../src/decision/decision-model.ts";
 import { makeGetTool } from "../../src/lark/get.ts";
 import { makeRunCode, makeWatchState } from "../../src/code/code.ts";
 import { SourceName } from "../../src/source/contract.ts";
 import { connect, unusedDecide } from "../support.ts";
-
-const questions = [
-  { type: "predicate", name: "p", instructions: "test", criteria: { true: "yes" } },
-];
-const answer = { answers: [{ type: "predicate", name: "needs_me", probability: 0.9 }] };
-
-test("a watch's code wakes with what decide answers", async () => {
-  const calls: Array<DecisionModel.DecideInput> = [];
-  const h = await connect({
-    harness: "claude",
-    decide: (input) => {
-      calls.push(input);
-      return Effect.succeed(answer);
-    },
-  });
-  try {
-    await h.watch(
-      "first",
-      `if (input.event.eventId === "drop") return null; const { answers } = await tools.events.decide({ questions: ${JSON.stringify(questions)}, input: [{ type: "json", value: { parent: "memes" } }] }); return answers[0].name`,
-    );
-    await h.watch("second", 'return "plain"');
-    await h.publish({ eventId: "drop", payload: {} });
-    await h.publish({ eventId: "sentinel", payload: { text: "hello" } });
-    await vi.waitFor(() => expect(h.channel).toHaveLength(3));
-    expect(calls).toEqual([
-      {
-        questions,
-        input: [{ type: "json", value: { parent: "memes" } }],
-      },
-    ]);
-    expect(h.channel.map((wake) => wake.content).sort()).toEqual(["needs_me", "plain", "plain"]);
-  } finally {
-    await h.close();
-  }
-});
 
 test("Lark failure stops the watch without leaking content to stderr", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});

@@ -290,13 +290,13 @@ const GitlabLayers = Layer.merge(GitlabSocket.layer, GitlabClient.layer).pipe(
   Layer.provideMerge(GitlabAuth.layer),
 );
 const CodemagicLayers = Layer.merge(CodemagicSocket.layer, CodemagicClient.layer);
-const SourceLayers = Layer.mergeAll(LarkLayers, GitlabLayers, CodemagicLayers).pipe(
-  Layer.provide(FetchHttpClient.layer),
-);
+const SourceLayers = Layer.mergeAll(LarkLayers, GitlabLayers, CodemagicLayers);
 const RegistryLayer = Registry.layer(
   Effect.all([Lark.source, Gitlab.source, Codemagic.source]),
 ).pipe(Layer.provide(SourceLayers));
-const CoreLayer = Layer.mergeAll(Feeds.layer, DecisionModel.layer, RegistryLayer);
+const CoreLayer = Layer.mergeAll(Feeds.layer, DecisionModel.layer, RegistryLayer).pipe(
+  Layer.provide(FetchHttpClient.layer),
+);
 
 export const main = () => {
   const program = Effect.gen(function* () {

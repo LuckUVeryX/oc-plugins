@@ -2,7 +2,7 @@ import { OpenCode } from "@opencode/client/effect";
 import { Service as OpenCodeService } from "@opencode/client/service";
 import { Generate } from "@opencode/schema/generate";
 import { Config, Context, Effect, Layer, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
 export const DecideInput = Schema.Struct({
   questions: Generate.DecisionRequest.fields.questions,
@@ -45,9 +45,10 @@ const errorMessage = (error: { readonly cause?: unknown }): Effect.Effect<never,
 
 export const makeDecisions = (
   model: DecisionModel,
+  http: HttpClient.HttpClient,
   discover = OpenCodeService.discover,
-): Decide => {
-  const request = Effect.fn("DecisionModel.decide")(function* ({ questions, input }: DecideInput) {
+): Decide =>
+  Effect.fn("DecisionModel.decide")(function* ({ questions, input }: DecideInput) {
     const endpoint = yield* Effect.tryPromise({
       try: () => discover(),
       catch: (error) => new Failed({ message: String(error) }),
@@ -56,7 +57,6 @@ export const makeDecisions = (
     const headers = OpenCodeService.headers(
       endpoint.auth ? { url: endpoint.url, auth: endpoint.auth } : { url: endpoint.url },
     );
-    const http = yield* HttpClient.HttpClient;
     const auth = http.pipe(HttpClient.mapRequest(HttpClientRequest.setHeaders(headers ?? {})));
     const client = yield* OpenCode.make({ baseUrl: endpoint.url }).pipe(
       Effect.provideService(HttpClient.HttpClient, auth),
@@ -68,8 +68,6 @@ export const makeDecisions = (
       Effect.mapError(() => new Failed({ message: "InvalidOutput" })),
     );
   });
-  return (input: DecideInput) => request(input).pipe(Effect.provide(FetchHttpClient.layer));
-};
 
 export interface Interface {
   readonly decide: Decide;
@@ -81,7 +79,8 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const configured = yield* model;
-    return Service.of({ decide: makeDecisions(configured) });
+    const http = yield* HttpClient.HttpClient;
+    return Service.of({ decide: makeDecisions(configured, http) });
   }),
 );
 
