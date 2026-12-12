@@ -2,7 +2,7 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import { Automation } from "@opencode/schema/automation";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
-import { Cause, Duration, Effect, Fiber, Schedule, Schema } from "effect";
+import { Cause, Duration, Effect, Schedule, Schema } from "effect";
 import {
   createEffect,
   createMemo,
@@ -63,10 +63,9 @@ function useWatches(sessionID: () => string | undefined) {
           kind: "ready",
           watches: automations.filter(isWatch),
         })),
-        Effect.catchTags({
-          UnknownError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
-          TimeoutError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
-        }),
+        Effect.catchTag(["UnknownError", "TimeoutError"], () =>
+          Effect.succeed<WatchList>({ kind: "unavailable" }),
+        ),
         Effect.tap((value) => Effect.sync(() => setResult(value))),
         Effect.repeat(Schedule.spaced(refreshMs)),
         Effect.catchTag("SchemaError", (e) =>
@@ -75,10 +74,7 @@ function useWatches(sessionID: () => string | undefined) {
       );
 
       setResult({ kind: "loading" });
-      const fiber = Effect.runFork(refresh);
-      onCleanup(() => {
-        Effect.runFork(Fiber.interrupt(fiber));
-      });
+      onCleanup(Effect.runCallback(refresh));
     }),
   );
 

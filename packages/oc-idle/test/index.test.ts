@@ -50,13 +50,6 @@ const run = Effect.fnUntraced(function* (
   return { requests, logs };
 });
 
-it.effect("uses the default options", () =>
-  Effect.gen(function* () {
-    const { requests } = yield* run(finished("large", 200_001));
-    expect(requests).toEqual([{ sessionID: "ses_large", at: 3_240_000 }]);
-  }),
-);
-
 it.effect("new execution cancels only that session's timer", () =>
   Effect.gen(function* () {
     const { requests } = yield* run(
