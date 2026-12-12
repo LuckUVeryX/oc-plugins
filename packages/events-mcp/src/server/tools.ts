@@ -237,7 +237,7 @@ export const registerTools = (options: {
               }
             };
             yield* claim.pipe(
-              Effect.andThen(armed.run(notify, until, runCode)),
+              Effect.andThen(armed.run({ notify, until, runCode })),
               Effect.onExit((exit) => {
                 const warn =
                   Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)

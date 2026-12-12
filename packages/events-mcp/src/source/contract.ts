@@ -55,8 +55,8 @@ export class ToolError extends Schema.TaggedError<ToolError>()("Tool.Failed", {
 
 export interface Tool {
   readonly description: string;
-  /** Decoded before a provider's run, once, from whichever transport called it. */
-  readonly input: Schema.Decoder<unknown>;
+  /** Shared by MCP and Code Mode. Only run decodes the transport input. */
+  readonly inputSchema: JsonSchema.JsonSchema;
   readonly run: (input: unknown) => Effect.Effect<Schema.Json, ToolError>;
 }
 

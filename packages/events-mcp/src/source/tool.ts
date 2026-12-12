@@ -1,4 +1,4 @@
-import { Effect, type JsonSchema, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { ToolError, type Tool } from "./contract.ts";
 
 const QueryValue = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]);
@@ -22,17 +22,16 @@ export const makeTool = <Input>(options: {
   readonly description: string;
   readonly input: Schema.Decoder<Input>;
   readonly run: (input: Input) => Effect.Effect<Schema.Json, ToolError>;
-}): Tool => ({
-  description: options.description,
-  input: options.input,
-  run: (input) =>
-    Schema.decodeUnknownEffect(options.input)(input).pipe(
-      Effect.mapError((issue) => new ToolError({ message: issue.message })),
-      Effect.flatMap(options.run),
-    ),
-});
-
-export const inputJsonSchema = (tool: Tool): JsonSchema.JsonSchema => {
-  const { schema, definitions } = Schema.toJsonSchemaDocument(tool.input);
-  return Object.keys(definitions).length === 0 ? schema : { ...schema, $defs: definitions };
+}): Tool => {
+  const decode = Schema.decodeUnknownEffect(options.input);
+  const { schema, definitions } = Schema.toJsonSchemaDocument(options.input);
+  return {
+    description: options.description,
+    inputSchema: Object.keys(definitions).length === 0 ? schema : { ...schema, $defs: definitions },
+    run: (input) =>
+      decode(input).pipe(
+        Effect.mapError((issue) => new ToolError({ message: issue.message })),
+        Effect.flatMap(options.run),
+      ),
+  };
 };

@@ -5,17 +5,16 @@ import {
   SUBSCRIPTION_ID_META_KEY,
   McpServer,
 } from "@modelcontextprotocol/server";
-import { ConfigProvider, Effect, Logger, Schema, Scope } from "effect";
+import { ConfigProvider, Context, Effect, Logger, Schema, Scope } from "effect";
 import { decodeTarget, Invalid, targetSchemaDocument } from "./arguments.ts";
 import { toolResult } from "./result.ts";
 import { registerTools, type Watch } from "./tools.ts";
 import { Registry } from "../source/registry.ts";
 import { DecisionModel, type Decide } from "../decision/decision-model.ts";
 import type { EventType, SourceError, Tool } from "../source/contract.ts";
-import { decideTool, type RunCode } from "../code/code.ts";
-import { inputJsonSchema } from "../source/tool.ts";
+import { decideTool } from "../code/code.ts";
 import { Feeds } from "../watch/feeds.ts";
-import { HEARTBEAT_MS, runWatch, type Notification } from "../watch/watch.ts";
+import { HEARTBEAT_MS, runWatch, type Notification, type Delivery } from "../watch/watch.ts";
 import type { Harness } from "../harness/harness.ts";
 import { get, type Name as HarnessName } from "../harness/catalog.ts";
 import { version } from "../version.ts";
@@ -67,25 +66,18 @@ export type Arm = (
   {
     readonly event: string;
     readonly params: Schema.JsonObject;
-    readonly run: (
-      notify: (notification: Notification) => Effect.Effect<void>,
-      until: Effect.Effect<string>,
-      runCode: RunCode,
-    ) => Effect.Effect<string, SourceError, Scope.Scope>;
+    readonly run: (delivery: Delivery) => Effect.Effect<string, SourceError>;
   },
   Invalid | SourceError
 >;
 
 const buildServer = (options: ServerOptions): McpServer => {
   // Stdout carries MCP messages, so handler logs must go to stderr.
-  const run = <A, E>(effect: Effect.Effect<A, E>, runOptions?: Effect.RunOptions) =>
-    Effect.runPromise(
-      effect.pipe(
-        Effect.provideService(Logger.LogToStderr, true),
-        Effect.provideService(ConfigProvider.ConfigProvider, options.config),
-      ),
-      runOptions,
-    );
+  const run = Effect.runPromiseWith(
+    Context.make(Logger.LogToStderr, true).pipe(
+      Context.add(ConfigProvider.ConfigProvider, options.config),
+    ),
+  );
   const toolPaths = options.registry.sources.flatMap((source) =>
     Object.keys(source.tools).map((name) => `tools.${source.name}.${name}`),
   );
@@ -102,7 +94,7 @@ const buildServer = (options: ServerOptions): McpServer => {
       name,
       {
         description: tool.description,
-        inputSchema: fromJsonSchema({ ...inputJsonSchema(tool), additionalProperties: false }),
+        inputSchema: fromJsonSchema({ ...tool.inputSchema, additionalProperties: false }),
       },
       (input) => run(toolResult(tool.run(input))),
     );
@@ -157,14 +149,12 @@ const buildServer = (options: ServerOptions): McpServer => {
       return {
         event: event.name,
         params,
-        run: (notify, until, runCode) =>
+        run: (delivery) =>
           runWatch({
             eventType: event,
             params,
             eventTimeoutSeconds: options.eventTimeoutSeconds,
-            until,
-            runCode,
-            notify,
+            ...delivery,
           }).pipe(Effect.provideService(Feeds.Service, options.feeds)),
       };
     });
@@ -237,9 +227,7 @@ const buildServer = (options: ServerOptions): McpServer => {
         const { target } = yield* decodeTarget(params.arguments ?? {});
         const armed = yield* arm(params.name, target);
         // OpenCode's automation filters the events and cancels the request to end the watch.
-        yield* armed
-          .run(notify, Effect.never, (event) => Effect.succeed(event.data))
-          .pipe(Effect.scoped);
+        yield* armed.run({ notify });
         return {};
       }).pipe(Effect.mapError(protocolError)),
       { signal: ctx.mcpReq.signal },
