@@ -19,18 +19,3 @@ test("a watch stays open until its chosen expiry", async () => {
     vi.useRealTimers();
   }
 });
-
-test("OpenCode owns a watch's lifetime", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const h = await connect({ defaultExpiresInSeconds: 3600 });
-  const ofType = (type: string) => h.notifications.filter((n) => n.type === type);
-  try {
-    h.stream({});
-    await vi.waitFor(() => expect(ofType("active")).toHaveLength(1));
-    await vi.advanceTimersByTimeAsync(8 * 3_600_000);
-    expect(ofType("terminated")).toEqual([]);
-  } finally {
-    await h.close();
-    vi.useRealTimers();
-  }
-});

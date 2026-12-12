@@ -1,13 +1,6 @@
-import { DateTime, Effect, Stream } from "effect";
+import { Effect, Stream } from "effect";
 import { expect, test } from "vitest";
-import {
-  Health,
-  type EventType,
-  type Event,
-  Rejected,
-  type SourceError,
-  Unavailable,
-} from "../../src/source/contract.ts";
+import { Health, Rejected, type SourceError, Unavailable } from "../../src/source/contract.ts";
 import { Feeds } from "../../src/watch/feeds.ts";
 import { runWatch } from "../../src/watch/watch.ts";
 import { connect } from "../support.ts";
@@ -38,33 +31,23 @@ test("an unavailable feed answers with the transient code", async () => {
 });
 
 test("announces active before delivering the first event of a short stream", async () => {
-  const health = Stream.succeed<Health>(Health.Live());
-  const events = Stream.fromIterable<Event>([
-    { id: "one", occurredAt: DateTime.makeUnsafe(0), payload: { ok: true } },
-  ]);
-  const event = {
-    name: "tick",
-    description: "A tick.",
-    payload: { type: "object" },
-    subscribe: () => Effect.succeed({ events, health }),
-  } satisfies EventType;
   const types: Array<string> = [];
   const reason = await Effect.runPromise(
-    Effect.scoped(
-      runWatch({
-        eventType: event,
-        params: {},
-        eventTimeoutSeconds: 30,
-        until: Effect.never,
-        runCode: () => Effect.succeed({}),
-        notify: (n) => Effect.sync(() => types.push(n.type)),
-      }).pipe(
-        Effect.provideService(
-          Feeds.Service,
-          Feeds.Service.of({ acquire: () => Effect.succeed({ events, health }) }),
-        ),
-      ),
-    ),
+    runWatch({
+      eventType: {
+        name: "tick",
+        description: "A tick.",
+        payload: {},
+        subscribe: () =>
+          Effect.succeed({
+            events: Stream.succeed({ id: "one", payload: {} }),
+            health: Stream.succeed(Health.Live()),
+          }),
+      },
+      params: {},
+      eventTimeoutSeconds: 30,
+      notify: (n) => Effect.sync(() => types.push(n.type)),
+    }).pipe(Effect.provide(Feeds.layer)),
   );
   expect(reason).toBe("Events stopped arriving. Arm a new watch");
   expect(types).toEqual(["active", "event", "terminated"]);
