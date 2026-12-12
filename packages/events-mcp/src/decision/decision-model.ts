@@ -11,7 +11,7 @@ export const DecideInput = Schema.Struct({
 export type DecideInput = typeof DecideInput.Type;
 type DecisionModel = typeof Generate.DecisionRequest.fields.model.Type;
 
-const defaultModel = Schema.decodeUnknownSync(Generate.DecisionRequest.fields.model)({
+const defaultModel = Schema.decodeSync(Generate.DecisionRequest.fields.model)({
   providerID: "opencode",
   id: "jev-1.13-free",
 });
@@ -21,9 +21,12 @@ const model = Config.schema(
   "EVENTS_DECISIONS_MODEL",
 ).pipe(Config.withDefault(defaultModel));
 
-export class Failed extends Schema.TaggedError<Failed>()("DecisionModel.Failed", {
-  message: Schema.String,
-}) {}
+export class Failed extends Schema.TaggedError<Failed, { readonly brand: unique symbol }>()(
+  "DecisionModel.Failed",
+  {
+    message: Schema.String,
+  },
+) {}
 
 export type Decide = (input: DecideInput) => Effect.Effect<Schema.Json, Failed>;
 
@@ -36,7 +39,7 @@ const errorMessage = (error: { readonly cause?: unknown }): Effect.Effect<never,
   const response = cause.response;
   if (!response) return Effect.fail(new Failed({ message: cause.message }));
   return response.text.pipe(
-    Effect.catch(() => Effect.succeed("")),
+    Effect.orElseSucceed(() => ""),
     Effect.flatMap((body) =>
       Effect.fail(new Failed({ message: `${cause.message}${body ? `: ${body}` : ""}` })),
     ),
@@ -52,7 +55,7 @@ export const makeDecisions = (
       try: () => discover(),
       catch: (error) => new Failed({ message: String(error) }),
     });
-    if (!endpoint) return yield* Effect.fail(new Failed({ message: "RequestFailed" }));
+    if (!endpoint) return yield* new Failed({ message: "RequestFailed" });
     const headers = OpenCodeService.headers(
       endpoint.auth ? { url: endpoint.url, auth: endpoint.auth } : { url: endpoint.url },
     );

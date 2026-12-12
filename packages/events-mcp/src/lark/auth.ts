@@ -12,7 +12,7 @@ interface Credentials {
 }
 
 export interface Interface {
-  readonly credentials: () => Effect.Effect<Credentials, SourceError>;
+  readonly credentials: Effect.Effect<Credentials, SourceError>;
 }
 
 export class Service extends Context.Service<Service, Interface>()("@events-mcp/LarkAuth") {}
@@ -22,12 +22,12 @@ const credentialMessage =
 
 const rejected = new Rejected({ message: credentialMessage });
 
-const credentials = Effect.fn("LarkAuth.credentials")(function* () {
+const credentials = Effect.gen(function* () {
   const appId = yield* Config.String("LARK_APP_ID").pipe(Effect.mapError(() => rejected));
   const secret = yield* Config.Redacted("LARK_APP_SECRET").pipe(Effect.mapError(() => rejected));
   const id = appId.trim();
   const key = Redacted.value(secret).trim();
-  if (!/^cli_[0-9a-fA-F]{16}$/.test(id) || key === "") return yield* Effect.fail(rejected);
+  if (!/^cli_[0-9a-fA-F]{16}$/.test(id) || key === "") return yield* rejected;
   const client = new Client({
     appId: id,
     appSecret: key,
@@ -45,7 +45,7 @@ const credentials = Effect.fn("LarkAuth.credentials")(function* () {
         signal,
       }),
   };
-});
+}).pipe(Effect.withSpan("LarkAuth.credentials"));
 
 export const layer = Layer.succeed(Service, Service.of({ credentials }));
 

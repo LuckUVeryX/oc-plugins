@@ -9,7 +9,7 @@ const questions: DecideInput["questions"] = [
   { type: "choice", name: "c", instructions: "test", choices: [{ value: true }] },
   { type: "score", name: "s", instructions: "test", levels: [{ label: "high" }] },
 ];
-const model = Schema.decodeUnknownSync(Generate.DecisionRequest.fields.model)({
+const model = Schema.decodeSync(Generate.DecisionRequest.fields.model)({
   providerID: "fake",
   id: "test",
   variant: "v",

@@ -4,14 +4,14 @@ import { GetInput, makeTool, validPath } from "../source/tool.ts";
 import type { LarkAuth } from "./auth.ts";
 
 const Envelope = Schema.Struct({
-  code: Schema.Number,
+  code: Schema.Finite,
   msg: Schema.String,
   data: Schema.optionalKey(Schema.Json),
 });
 const ErrorResponse = Schema.Struct({
-  response: Schema.Struct({ data: Schema.Struct({ code: Schema.Number, msg: Schema.String }) }),
+  response: Schema.Struct({ data: Schema.Struct({ code: Schema.Finite, msg: Schema.String }) }),
 });
-const HttpErrorResponse = Schema.Struct({ response: Schema.Struct({ status: Schema.Number }) });
+const HttpErrorResponse = Schema.Struct({ response: Schema.Struct({ status: Schema.Finite }) });
 
 export type LarkRequester = (input: GetInput, signal: AbortSignal) => Promise<unknown>;
 
@@ -19,8 +19,7 @@ export const getLark = Effect.fn("Lark.get")(function* (
   request: LarkRequester,
   input: GetInput,
 ): Effect.fn.Return<Schema.Json, ToolError> {
-  if (!validPath(input.path))
-    return yield* Effect.fail(new ToolError({ message: "Invalid Lark GET path" }));
+  if (!validPath(input.path)) return yield* new ToolError({ message: "Invalid Lark GET path" });
   const response = yield* Effect.tryPromise({
     try: (signal) => request(input, signal),
     catch: (error) => {
@@ -41,9 +40,7 @@ export const getLark = Effect.fn("Lark.get")(function* (
     Effect.mapError(() => new ToolError({ message: "Invalid Lark response" })),
   );
   if (envelope.code !== 0)
-    return yield* Effect.fail(
-      new ToolError({ message: `Lark API ${envelope.code}: ${envelope.msg}` }),
-    );
+    return yield* new ToolError({ message: `Lark API ${envelope.code}: ${envelope.msg}` });
   return envelope.data ?? null;
 });
 
@@ -54,9 +51,9 @@ export const makeGetTool = (api: LarkAuth.Interface): Tool =>
     input: GetInput,
     run: (input) =>
       Effect.gen(function* () {
-        const credentials = yield* api
-          .credentials()
-          .pipe(Effect.mapError((error) => new ToolError({ message: error.message })));
+        const credentials = yield* api.credentials.pipe(
+          Effect.mapError((error) => new ToolError({ message: error.message })),
+        );
         return yield* getLark(credentials.request, input);
       }),
   });

@@ -253,18 +253,16 @@ export const makeGitlabSocket: (
 
       const handleFrame = (
         frame: Schema.Schema.Type<typeof InboundFrame>,
-      ): Effect.Effect<SessionEnd | undefined> => {
-        const keepGoing: Effect.Effect<SessionEnd | undefined> = Effect.succeed(undefined);
-        const andKeepGoing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          effect.pipe(Effect.andThen(keepGoing));
-        if (!("type" in frame)) return andKeepGoing(deliver(frame.identifier, frame.message));
+      ): Effect.Effect<Option.Option<SessionEnd>> => {
+        if (!("type" in frame))
+          return Effect.as(deliver(frame.identifier, frame.message), Option.none());
         return ControlFrame.match(frame, {
-          welcome: () => keepGoing,
-          ping: () => keepGoing,
-          confirm_subscription: ({ identifier }) => andKeepGoing(confirm(identifier)),
+          welcome: () => Effect.succeedNone,
+          ping: () => Effect.succeedNone,
+          confirm_subscription: ({ identifier }) => Effect.as(confirm(identifier), Option.none()),
           reject_subscription: ({ identifier }) =>
-            andKeepGoing(reject(Option.fromUndefinedOr(identifier))),
-          disconnect: (frame) => Effect.succeed(frameDisconnect(frame)),
+            Effect.as(reject(Option.fromUndefinedOr(identifier)), Option.none()),
+          disconnect: (frame) => Effect.succeedSome(frameDisconnect(frame)),
         });
       };
 
@@ -340,9 +338,9 @@ export const makeGitlabSocket: (
                 continue;
               }
               const frameEnd = yield* handleFrame(frame.value);
-              if (frameEnd !== undefined) {
+              if (Option.isSome(frameEnd)) {
                 closeQuietly(socket);
-                return yield* end(frameEnd);
+                return yield* end(frameEnd.value);
               }
               break;
             }
@@ -374,7 +372,7 @@ export const makeGitlabSocket: (
         yield* mutex.withPermits(1)(
           Effect.gen(function* () {
             const current = yield* Ref.get(connectionState);
-            if (current._tag === "Failed") return yield* Effect.fail(current.error);
+            if (current._tag === "Failed") return yield* current.error;
             yield* Ref.update(feeds, HashMap.set(identifier, entry));
             if (current._tag === "Open")
               yield* send(current.socket, { command: "subscribe", identifier }).pipe(

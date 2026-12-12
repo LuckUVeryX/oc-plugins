@@ -9,9 +9,12 @@ export type Send = (notification: {
 }) => Effect.Effect<void>;
 
 /** A harness could not deliver a wake, so the watch cannot continue. */
-export class WakeFailed extends Schema.TaggedError<WakeFailed>()("Harness.WakeFailed", {
-  message: Schema.String,
-}) {}
+export class WakeFailed extends Schema.TaggedError<WakeFailed, { readonly brand: unique symbol }>()(
+  "Harness.WakeFailed",
+  {
+    message: Schema.String,
+  },
+) {}
 
 export interface Wake {
   /** The decoded watch args that this harness added, empty when it adds none. */

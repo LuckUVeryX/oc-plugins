@@ -75,18 +75,16 @@ const buildStatusUpdated = (
       const buildId = buildLink.exec(target)?.[1];
       const appId = appLink.exec(target)?.[1];
       if (buildId === undefined && appId === undefined)
-        return yield* Effect.fail(
-          new Rejected({ message: `Target "${target}" is not valid. ${targetDescription}` }),
-        );
+        return yield* new Rejected({
+          message: `Target "${target}" is not valid. ${targetDescription}`,
+        });
       const found = yield* client.read(
         buildId === undefined ? `/apps/${appId}/workflows` : `/builds/${buildId}`,
       );
       if (Option.isNone(found))
-        return yield* Effect.fail(
-          new Rejected({
-            message: `Target "${target}" does not exist, or CODEMAGIC_TOKEN cannot read it.`,
-          }),
-        );
+        return yield* new Rejected({
+          message: `Target "${target}" does not exist, or CODEMAGIC_TOKEN cannot read it.`,
+        });
       return buildId === undefined ? { appId: String(appId) } : { buildId };
     }),
   },
@@ -168,7 +166,7 @@ export const source: Effect.Effect<
   const client = yield* CodemagicClient.Service;
   const socket = yield* CodemagicSocket.Service;
   return {
-    name: Schema.decodeUnknownSync(SourceName)("codemagic"),
+    name: SourceName.make("codemagic"),
     tools: {
       get: makeGetTool(client),
       start: makeStartTool(client),

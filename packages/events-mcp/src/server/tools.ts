@@ -165,9 +165,9 @@ export const registerTools = (options: {
               code,
             } = yield* decodeWatch(args);
             if (bytes(code) > MAX_CODE_BYTES)
-              return yield* Effect.fail(
-                new Invalid({ message: `code exceeds ${MAX_CODE_BYTES} bytes; shorten it` }),
-              );
+              return yield* new Invalid({
+                message: `code exceeds ${MAX_CODE_BYTES} bytes; shorten it`,
+              });
             const armed = yield* arm(name, target);
             const runCode = makeRunCode({
               code,
@@ -203,9 +203,11 @@ export const registerTools = (options: {
                   Effect.andThen(Deferred.succeed(watch.finished, undefined)),
                 ),
             );
-            const until = Effect.raceFirst(
-              Effect.sleep(`${expiresInSeconds} seconds`).pipe(Effect.as("Expired")),
-              Deferred.await(watch.ended),
+            const until = Deferred.await(watch.ended).pipe(
+              Effect.timeoutOrElse({
+                duration: `${expiresInSeconds} seconds`,
+                orElse: () => Effect.succeed("Expired"),
+              }),
             );
             const wake = (
               text: string,

@@ -5,9 +5,12 @@ import { ToolError, type Source, type Tool as SourceTool } from "../source/contr
 import { bytes, MAX_CODE_BYTES, MAX_EVENT_BYTES } from "../limits.ts";
 import { inputJsonSchema, makeTool } from "../source/tool.ts";
 
-export class Failed extends Schema.TaggedError<Failed>()("Code.Failed", {
-  message: Schema.String,
-}) {}
+export class Failed extends Schema.TaggedError<Failed, { readonly brand: unique symbol }>()(
+  "Code.Failed",
+  {
+    message: Schema.String,
+  },
+) {}
 
 export type WatchEvent = {
   readonly eventId: string;
@@ -18,7 +21,10 @@ export type WatchEvent = {
 /** Runs a watch's code on one event. null drops the event, and anything else is delivered. */
 export type RunCode = (event: WatchEvent) => Effect.Effect<Schema.Json, Failed>;
 
-export class StateTooLarge extends Schema.TaggedError<StateTooLarge>()("WatchState.TooLarge", {
+export class StateTooLarge extends Schema.TaggedError<
+  StateTooLarge,
+  { readonly brand: unique symbol }
+>()("WatchState.TooLarge", {
   message: Schema.String,
 }) {}
 
@@ -34,11 +40,9 @@ export const makeWatchState: Effect.Effect<WatchState> = Effect.gen(function* ()
     set: (next) =>
       Effect.gen(function* () {
         if (bytes(JSON.stringify(next)) > MAX_CODE_BYTES)
-          return yield* Effect.fail(
-            new StateTooLarge({
-              message: `Watch state exceeds ${MAX_CODE_BYTES} bytes; keep the stored JSON smaller`,
-            }),
-          );
+          return yield* new StateTooLarge({
+            message: `Watch state exceeds ${MAX_CODE_BYTES} bytes; keep the stored JSON smaller`,
+          });
         yield* Ref.set(value, next);
         return next;
       }),
@@ -101,21 +105,16 @@ export const makeRunCode = (options: {
     Effect.gen(function* () {
       const result = yield* runtime.execute(options.code, { input: { event } });
       if (!result.ok)
-        return yield* Effect.fail(
-          new Failed({ message: `${result.error.kind}: ${result.error.message}` }),
-        );
-      if (result.truncated === true)
-        return yield* Effect.fail(new Failed({ message: "Truncated" }));
+        return yield* new Failed({ message: `${result.error.kind}: ${result.error.message}` });
+      if (result.truncated === true) return yield* new Failed({ message: "Truncated" });
       if (
         bytes(
           JSON.stringify({ id: event.eventId, timestamp: event.timestamp, data: result.value }),
         ) > MAX_EVENT_BYTES
       )
-        return yield* Effect.fail(
-          new Failed({
-            message: `the delivered event exceeds ${MAX_EVENT_BYTES} bytes; return less`,
-          }),
-        );
+        return yield* new Failed({
+          message: `the delivered event exceeds ${MAX_EVENT_BYTES} bytes; return less`,
+        });
       return result.value;
     });
 };

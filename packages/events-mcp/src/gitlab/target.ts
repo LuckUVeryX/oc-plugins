@@ -76,7 +76,7 @@ const fromPath = (
 ): Effect.Effect<Target, SourceError> =>
   Effect.gen(function* () {
     const decoded = decode(path);
-    if (decoded === undefined) return yield* Effect.fail(invalid(context, input));
+    if (decoded === undefined) return yield* invalid(context, input);
     const marker = decoded.indexOf("/-/");
     if (marker === -1) {
       const project = yield* projectPart(decoded, context, input);
@@ -84,18 +84,16 @@ const fromPath = (
     }
     const project = yield* projectPart(decoded.slice(0, marker), context, input);
     const [kind, id] = trimSlashes(decoded.slice(marker + 3)).split("/");
-    if (kind === undefined || id === undefined) return yield* Effect.fail(invalid(context, input));
+    if (kind === undefined || id === undefined) return yield* invalid(context, input);
     if (kind === "commit") {
       if (!fullSha.test(id))
-        return yield* Effect.fail(
-          new Rejected({
-            message: `Target "${input}" needs the full commit SHA, 40 or 64 hex characters.`,
-          }),
-        );
+        return yield* new Rejected({
+          message: `Target "${input}" needs the full commit SHA, 40 or 64 hex characters.`,
+        });
       return Target.Commit({ project, sha: id.toLowerCase() });
     }
     const number = positive(id);
-    if (number === undefined) return yield* Effect.fail(invalid(context, input));
+    if (number === undefined) return yield* invalid(context, input);
     switch (kind) {
       case "merge_requests":
         return Target.MergeRequest({ project, iid: number });
@@ -107,39 +105,34 @@ const fromPath = (
       case "jobs":
         return Target.Job({ project, id: number });
       default:
-        return yield* Effect.fail(invalid(context, input));
+        return yield* invalid(context, input);
     }
   });
 
 const fromShorthand = (value: string, context: ParseContext): Effect.Effect<Target, SourceError> =>
   Effect.gen(function* () {
     const decoded = decode(value);
-    if (decoded === undefined) return yield* Effect.fail(invalid(context, value));
+    if (decoded === undefined) return yield* invalid(context, value);
     if (/^[^!#@]+[!#@]$/.test(decoded))
-      return yield* Effect.fail(
-        new Rejected({
-          message: `Target "${value}" needs an iid or sha after the !, # or @.`,
-        }),
-      );
+      return yield* new Rejected({
+        message: `Target "${value}" needs an iid or sha after the !, # or @.`,
+      });
     const match = /^([^!#@]+)([!#@])([^!#@]+)$/.exec(decoded);
     if (match === null) {
-      if (!decoded.includes("/") || /[\s\\]/.test(decoded))
-        return yield* Effect.fail(invalid(context, value));
+      if (!decoded.includes("/") || /[\s\\]/.test(decoded)) return yield* invalid(context, value);
       return Target.Project({ project: trimSlashes(decoded) });
     }
     const [, rawProject = "", separator = "", rest = ""] = match;
     const project = yield* projectPart(rawProject, context, value);
     if (separator === "@") {
       if (!fullSha.test(rest))
-        return yield* Effect.fail(
-          new Rejected({
-            message: `Target "${value}" needs the full commit SHA, 40 or 64 hex characters.`,
-          }),
-        );
+        return yield* new Rejected({
+          message: `Target "${value}" needs the full commit SHA, 40 or 64 hex characters.`,
+        });
       return Target.Commit({ project, sha: rest.toLowerCase() });
     }
     const number = positive(rest);
-    if (number === undefined) return yield* Effect.fail(invalid(context, value));
+    if (number === undefined) return yield* invalid(context, value);
     return separator === "!"
       ? Target.MergeRequest({ project, iid: number })
       : Target.Issue({ project, iid: number });
@@ -186,7 +179,7 @@ const read = <A>(
     .get({ path })
     .pipe(
       Effect.flatMap((body) =>
-        Schema.decodeUnknownEffect(schema)(body).pipe(
+        Schema.decodeEffect(schema)(body).pipe(
           Effect.mapError(
             () => new Unavailable({ message: `GitLab returned an unexpected ${label} response` }),
           ),
@@ -340,11 +333,9 @@ export const targetFor = (options: {
           Effect.gen(function* () {
             const resolve = entry.resolve[target._tag] as AnyResolver | undefined;
             if (resolve !== undefined) return yield* resolve(target, options.client);
-            return yield* Effect.fail(
-              new Rejected({
-                message: `${name} takes ${context.takes}, not ${labels[target._tag]}.`,
-              }),
-            );
+            return yield* new Rejected({
+              message: `${name} takes ${context.takes}, not ${labels[target._tag]}.`,
+            });
           }),
         ),
       ),

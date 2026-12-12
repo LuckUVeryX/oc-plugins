@@ -77,7 +77,7 @@ const build = (path: string, status: string) =>
 test("an app watch sends each change of its builds once, and outlives one it cannot read", async () => {
   const read: CodemagicClient.Interface["read"] = (path) =>
     path === "/builds/gone"
-      ? Effect.succeed(Option.none())
+      ? Effect.succeedNone
       : path === "/builds/broken"
         ? Effect.fail(new Unavailable({ message: "Codemagic HTTP 503" }))
         : Effect.succeed(build(path, "finishing"));

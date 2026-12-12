@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Effect, Redacted, Schema } from "effect";
+import { Effect, Redacted } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { makeGetTool, makeGitlabClient } from "../../src/gitlab/client.ts";
 import type { GitlabIdentity } from "../../src/gitlab/token.ts";
@@ -78,7 +78,7 @@ test("gitlab_get reports an HTTP body that is not valid JSON", async () => {
   const h = await connect({
     sources: [
       {
-        name: Schema.decodeUnknownSync(SourceName)("gitlab"),
+        name: SourceName.make("gitlab"),
         tools: { get: makeGetTool(client) },
         events: [],
       },

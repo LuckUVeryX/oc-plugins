@@ -56,12 +56,10 @@ export const makeClient = (options: {
     const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
     const message = `Codemagic HTTP ${status} on ${label}: ${body.slice(0, 300)}`;
     if (status === 401)
-      return yield* Effect.fail(new Rejected({ message: `${message}. Check CODEMAGIC_TOKEN.` }));
-    return yield* Effect.fail(
-      status === 408 || status === 429 || status >= 500
-        ? new Unavailable({ message })
-        : new Rejected({ message }),
-    );
+      return yield* new Rejected({ message: `${message}. Check CODEMAGIC_TOKEN.` });
+    if (status === 408 || status === 429 || status >= 500)
+      return yield* new Unavailable({ message });
+    return yield* new Rejected({ message });
   });
 
   const read = Effect.fn("CodemagicClient.read")(function* (

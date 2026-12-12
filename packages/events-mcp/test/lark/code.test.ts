@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { expect, test, vi } from "vitest";
 import { DecisionModel } from "../../src/decision/decision-model.ts";
 import { makeGetTool } from "../../src/lark/get.ts";
@@ -111,11 +111,14 @@ test("Lark GET rejects unsafe paths", async () => {
       code,
       sources: [
         {
-          name: Schema.decodeUnknownSync(SourceName)("lark"),
+          name: SourceName.make("lark"),
           tools: {
             get: makeGetTool({
-              credentials: () =>
-                Effect.succeed({ appId: "cli_0123456789abcdef", appSecret: "offline", request }),
+              credentials: Effect.succeed({
+                appId: "cli_0123456789abcdef",
+                appSecret: "offline",
+                request,
+              }),
             }),
           },
           events: [],

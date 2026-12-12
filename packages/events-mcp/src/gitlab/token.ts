@@ -35,7 +35,7 @@ const fromGlab = (host: string): Effect.Effect<Redacted.Redacted<string>, Source
   );
 
 const UserResponse = Schema.Struct({
-  id: Schema.Number,
+  id: Schema.Finite,
   username: Schema.String,
 });
 
@@ -56,15 +56,13 @@ const validate = Effect.fn("GitlabToken.validate")(function* (input: {
     ),
   );
   if (response.status !== 200)
-    return yield* Effect.fail(
-      response.status === 401 || response.status === 403
-        ? new Rejected({
-            message: `GitLab rejected the token for ${input.host} (HTTP ${response.status})`,
-          })
-        : new Unavailable({
-            message: `GitLab could not validate the token for ${input.host} (HTTP ${response.status})`,
-          }),
-    );
+    return yield* response.status === 401 || response.status === 403
+      ? new Rejected({
+          message: `GitLab rejected the token for ${input.host} (HTTP ${response.status})`,
+        })
+      : new Unavailable({
+          message: `GitLab could not validate the token for ${input.host} (HTTP ${response.status})`,
+        });
   const user = yield* HttpClientResponse.schemaBodyJson(UserResponse)(response).pipe(
     Effect.mapError(
       () =>

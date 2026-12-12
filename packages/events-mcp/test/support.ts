@@ -28,8 +28,8 @@ import { makeGetTool, type LarkRequester } from "../src/lark/get.ts";
 import type { Name as HarnessName } from "../src/harness/catalog.ts";
 
 const larkApp = { appId: "cli_0123456789abcdef", appSecret: "offline" };
-const lark = Schema.decodeUnknownSync(SourceName)("lark");
-const other = Schema.decodeUnknownSync(SourceName)("other");
+const lark = SourceName.make("lark");
+const other = SourceName.make("other");
 const larkMessage = "lark.im.message.receive_v1";
 
 // A watch that only needs the decide tool to exist, not to answer.
@@ -64,7 +64,7 @@ export async function connect(
     {
       name: lark,
       tools: {
-        get: makeGetTool({ credentials: () => Effect.succeed({ ...larkApp, request }) }),
+        get: makeGetTool({ credentials: Effect.succeed({ ...larkApp, request }) }),
       },
       instructions: "Lark instructions.",
       events: [
@@ -150,7 +150,7 @@ export async function connect(
   const subscribed = {
     cursor: Schema.Null,
     _meta: Schema.Struct({
-      [SUBSCRIPTION_ID_META_KEY]: Schema.Union([Schema.String, Schema.Number]),
+      [SUBSCRIPTION_ID_META_KEY]: Schema.Union([Schema.String, Schema.Finite]),
     }),
   };
   const params = Schema.toStandardSchemaV1(
@@ -161,7 +161,7 @@ export async function connect(
       timestamp: Schema.optionalKey(Schema.String),
       // OpenCode drops an event whose data is not an object.
       data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-      error: Schema.optionalKey(Schema.Struct({ code: Schema.Number, message: Schema.String })),
+      error: Schema.optionalKey(Schema.Struct({ code: Schema.Finite, message: Schema.String })),
     }),
   );
   // OpenCode drops an active notification that does not grant a heartbeat.

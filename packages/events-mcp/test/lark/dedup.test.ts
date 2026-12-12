@@ -38,12 +38,11 @@ const fakeApi = (requester: LarkRequester) =>
   Layer.succeed(
     LarkAuth.Service,
     LarkAuth.Service.of({
-      credentials: () =>
-        Effect.succeed({
-          appId: "cli_0123456789abcdef",
-          appSecret: "offline",
-          request: requester,
-        }),
+      credentials: Effect.succeed({
+        appId: "cli_0123456789abcdef",
+        appSecret: "offline",
+        request: requester,
+      }),
     }),
   );
 

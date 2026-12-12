@@ -15,7 +15,7 @@ const GeneratedEvents = Schema.Struct({
   ),
 });
 
-const catalog = Schema.decodeUnknownSync(GeneratedEvents)(generated);
+const catalog = Schema.decodeSync(GeneratedEvents)(generated);
 
 export const source: Effect.Effect<Source, never, LarkAuth.Service | LarkSocket.Service> =
   Effect.gen(function* () {
@@ -28,7 +28,7 @@ export const source: Effect.Effect<Source, never, LarkAuth.Service | LarkSocket.
       subscribe: () => socket.subscribe({ event: event.name }),
     }));
     return {
-      name: Schema.decodeUnknownSync(SourceName)("lark"),
+      name: SourceName.make("lark"),
       tools: { get: makeGetTool(auth) },
       events,
       instructions:

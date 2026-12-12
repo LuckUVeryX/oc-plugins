@@ -45,9 +45,7 @@ const toEvent = (
     if (result === null || result === undefined) return Option.none();
     const errors = result.errors ?? [];
     if (errors.length > 0)
-      return yield* Effect.fail(
-        new Rejected({ message: errors.map((error) => error.message).join("; ") }),
-      );
+      return yield* new Rejected({ message: errors.map((error) => error.message).join("; ") });
     const data = result.data;
     if (data === null || data === undefined) return Option.none();
     const payload = data[event.name];
@@ -78,12 +76,10 @@ const graphqlEvent = (options: {
   payload: options.event.payload,
   target: options.target,
   subscribe: (params) =>
-    Effect.gen(function* () {
-      return yield* subscribeToChannel({
-        socket: options.socket,
-        identifier: identifierFor(options.event, params),
-        toEvent: (message) => toEvent(options.event, message),
-      });
+    subscribeToChannel({
+      socket: options.socket,
+      identifier: identifierFor(options.event, params),
+      toEvent: (message) => toEvent(options.event, message),
     }),
 });
 
@@ -102,7 +98,7 @@ export const source: Effect.Effect<
       return yield* Effect.die(new Error(`No target table entry for GitLab event ${event}`));
     });
   return {
-    name: Schema.decodeUnknownSync(SourceName)("gitlab"),
+    name: SourceName.make("gitlab"),
     tools: { get: makeGetTool(client) },
     events: [
       ...(yield* Effect.forEach(catalog.events, (event) =>

@@ -63,7 +63,7 @@ const jsonBody = (response: HttpClientResponse.HttpClientResponse, label: string
     ),
     // response.json parses JSON numbers such as 1e400 to Infinity, which no MCP client can read back.
     Effect.flatMap((value) =>
-      Schema.decodeUnknownEffect(Schema.Json)(value).pipe(
+      Schema.decodeEffect(Schema.Json)(value).pipe(
         Effect.mapError(
           () => new Unavailable({ message: `GitLab returned invalid JSON from ${label}` }),
         ),
@@ -98,7 +98,7 @@ export const makeGitlabClient = (options: GitlabClientOptions): Effect.Effect<In
           );
         if (response.status < 200 || response.status >= 300) {
           const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-          return yield* Effect.fail(statusError(response.status, label, body));
+          return yield* statusError(response.status, label, body);
         }
         if (
           /^(?:application\/json|[^;]+\+json)(?:\s*;|$)/i.test(
@@ -115,10 +115,8 @@ export const makeGitlabClient = (options: GitlabClientOptions): Effect.Effect<In
 
     const get = Effect.fn("GitlabClient.get")(function* (input: GetInput) {
       if (!validPath(input.path))
-        return yield* Effect.fail(
-          invalidPath(
-            "Use a path relative to /api/v4, such as /projects/group%2Fproject/pipelines, without .., //, a query string or a fragment.",
-          ),
+        return yield* invalidPath(
+          "Use a path relative to /api/v4, such as /projects/group%2Fproject/pipelines, without .., //, a query string or a fragment.",
         );
       const identity = yield* authorize;
       const url = new URL(`/api/v4${input.path}`, base);
@@ -126,10 +124,8 @@ export const makeGitlabClient = (options: GitlabClientOptions): Effect.Effect<In
         url.searchParams.set(key, String(value));
       // The URL parser decodes percent-encoded dot segments, so re-check the path after normalisation.
       if (url.origin !== base.origin || !url.pathname.startsWith("/api/v4/"))
-        return yield* Effect.fail(
-          invalidPath(
-            `It must stay under https://${options.host}/api/v4, without .., //, a query string or a fragment.`,
-          ),
+        return yield* invalidPath(
+          `It must stay under https://${options.host}/api/v4, without .., //, a query string or a fragment.`,
         );
       const request = HttpClientRequest.get(url.toString()).pipe(
         HttpClientRequest.bearerToken(Redacted.value(identity.token)),

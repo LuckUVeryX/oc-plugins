@@ -102,9 +102,7 @@ export const makeNotesEvent = (options: NotesEventOptions): EventType => ({
         fresh.sort((a, b) => Number(a.id) - Number(b.id));
         const events = fresh.map((note) => ({ id: String(note.id), payload: { ...params, note } }));
         if (events.some((event) => bytes(JSON.stringify(event.payload)) > MAX_EVENT_BYTES))
-          return yield* Effect.fail(
-            new Unavailable({ message: "GitLab note exceeds the event size limit" }),
-          );
+          return yield* new Unavailable({ message: "GitLab note exceeds the event size limit" });
         if (fresh.length > 0) cursor = Number(fresh[fresh.length - 1]?.id);
         return events;
       });

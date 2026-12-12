@@ -2,6 +2,7 @@ import {
   Context,
   Deferred,
   Effect,
+  FiberSet,
   Layer,
   Option,
   PubSub,
@@ -46,7 +47,7 @@ export const makeSocket = (options: {
   Effect.gen(function* () {
     const connection = yield* RcRef.make({
       acquire: Effect.gen(function* () {
-        const scope = yield* Effect.scope;
+        const run = yield* FiberSet.makeRuntime();
         const token = yield* options.token;
         const health = yield* SubscriptionRef.make<Health>(
           Health.Degraded({ reason: "connecting" }),
@@ -64,8 +65,8 @@ export const makeSocket = (options: {
           ),
           (socket) => Effect.sync(() => socket.disconnect()),
         );
-        const setHealth = (next: Health) => Effect.runFork(SubscriptionRef.set(health, next));
-        const settle = () => Effect.runFork(Deferred.succeed(settled, undefined));
+        const setHealth = (next: Health) => run(SubscriptionRef.set(health, next));
+        const settle = () => Deferred.doneUnsafe(settled, Effect.void);
         socket.on("connect", () => {
           setHealth(Health.Live());
           settle();
@@ -74,10 +75,10 @@ export const makeSocket = (options: {
           setHealth(Health.Degraded({ reason: `Codemagic connection closed: ${reason}` }));
           // socket.io-client reconnects on its own except after the server closes the connection.
           if (reason === "io server disconnect")
-            Effect.runFork(
-              Effect.sleep("1 second").pipe(
-                Effect.andThen(Effect.sync(() => socket.connect())),
-                Effect.forkIn(scope),
+            run(
+              Effect.delay(
+                Effect.sync(() => socket.connect()),
+                "1 second",
               ),
             );
         });
@@ -85,12 +86,12 @@ export const makeSocket = (options: {
           setHealth(Health.Degraded({ reason: `Codemagic connection failed: ${error.message}` }));
           // An inactive socket was refused by the server and will not retry.
           if (socket.active) return settle();
-          Effect.runFork(Deferred.fail(settled, rejected));
-          Effect.runFork(Deferred.fail(refused, rejected));
+          Deferred.doneUnsafe(settled, Effect.fail(rejected));
+          Deferred.doneUnsafe(refused, Effect.fail(rejected));
         });
         socket.on("BUILD_UPDATE", (message: unknown) => {
           const update = Schema.decodeUnknownOption(BuildUpdate)(message);
-          Effect.runFork(
+          run(
             Option.isSome(update)
               ? PubSub.publish(updates, update.value)
               : Effect.logWarning("Ignoring a malformed Codemagic BUILD_UPDATE"),

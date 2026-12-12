@@ -51,21 +51,19 @@ test("announces active before delivering the first event of a short stream", asy
   const types: Array<string> = [];
   const reason = await Effect.runPromise(
     Effect.scoped(
-      Effect.gen(function* () {
-        return yield* runWatch({
-          eventType: event,
-          params: {},
-          eventTimeoutSeconds: 30,
-          until: Effect.never,
-          runCode: () => Effect.succeed({}),
-          notify: (n) => Effect.sync(() => types.push(n.type)),
-        }).pipe(
-          Effect.provideService(
-            Feeds.Service,
-            Feeds.Service.of({ acquire: () => Effect.succeed({ events, health }) }),
-          ),
-        );
-      }),
+      runWatch({
+        eventType: event,
+        params: {},
+        eventTimeoutSeconds: 30,
+        until: Effect.never,
+        runCode: () => Effect.succeed({}),
+        notify: (n) => Effect.sync(() => types.push(n.type)),
+      }).pipe(
+        Effect.provideService(
+          Feeds.Service,
+          Feeds.Service.of({ acquire: () => Effect.succeed({ events, health }) }),
+        ),
+      ),
     ),
   );
   expect(reason).toBe("Events stopped arriving. Arm a new watch");

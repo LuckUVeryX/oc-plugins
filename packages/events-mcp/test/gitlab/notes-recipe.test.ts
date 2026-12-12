@@ -15,7 +15,7 @@ const identity: GitlabIdentity = {
   username: "tester",
 };
 
-const NotesOutput = Schema.Struct({ note: Schema.Struct({ id: Schema.Number }) });
+const NotesOutput = Schema.Struct({ note: Schema.Struct({ id: Schema.Finite }) });
 
 test("reconciles backdated notes without replaying the baseline or page duplicates", async () => {
   let armed = false;

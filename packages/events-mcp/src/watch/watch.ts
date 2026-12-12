@@ -17,9 +17,12 @@ export type Notification =
     }
   | { readonly type: "error" | "terminated"; readonly reason: string };
 
-class StepFailed extends Schema.TaggedError<StepFailed>()("Watch.StepFailed", {
-  message: Schema.String,
-}) {}
+class StepFailed extends Schema.TaggedError<StepFailed, { readonly brand: unique symbol }>()(
+  "Watch.StepFailed",
+  {
+    message: Schema.String,
+  },
+) {}
 
 interface WatchRunOptions {
   readonly eventType: EventType;

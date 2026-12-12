@@ -5,6 +5,7 @@ import {
   DateTime,
   Deferred,
   Effect,
+  FiberSet,
   Layer,
   Option,
   PubSub,
@@ -31,7 +32,7 @@ const STALE_EVENT_CUTOFF_MS = 60 * 60 * 1000;
 const unavailable = (message: string) => new Unavailable({ message });
 
 const ConnectionCount = Schema.Struct({
-  online_instance_cnt: Schema.optionalKey(Schema.Number),
+  online_instance_cnt: Schema.optionalKey(Schema.Finite),
 });
 
 const assertSoleConnection = (request: LarkRequester) =>
@@ -45,15 +46,13 @@ const assertSoleConnection = (request: LarkRequester) =>
     );
     const count = Schema.decodeUnknownOption(ConnectionCount)(data);
     if (Option.isNone(count))
-      return yield* Effect.fail(
-        unavailable("Lark returned an unexpected response to the event connection check"),
+      return yield* unavailable(
+        "Lark returned an unexpected response to the event connection check",
       );
     const online = count.value.online_instance_cnt ?? 0;
     if (online > 0)
-      return yield* Effect.fail(
-        unavailable(
-          `Another connection for this Lark app is online (${online}). Lark delivers each event to only one connection, so this watch would miss events. Stop the other consumer, such as lark-cli or this server on another machine, and arm a new watch.`,
-        ),
+      return yield* unavailable(
+        `Another connection for this Lark app is online (${online}). Lark delivers each event to only one connection, so this watch would miss events. Stop the other consumer, such as lark-cli or this server on another machine, and arm a new watch.`,
       );
   });
 
@@ -68,7 +67,7 @@ const toEvent = Effect.fn("Lark.toEvent")(function* (
 ): Effect.fn.Return<Option.Option<Event>> {
   const json = Schema.decodeUnknownOption(Schema.JsonObject)(payload);
   if (Option.isNone(json)) return Option.none();
-  const envelope = Schema.decodeUnknownOption(EventEnvelope)(json.value);
+  const envelope = Schema.decodeOption(EventEnvelope)(json.value);
   if (Option.isNone(envelope) || envelope.value.schema !== "2.0")
     return Option.some({ payload: json.value });
   const { event_id: id, create_time: time } = envelope.value;
@@ -84,16 +83,13 @@ const toEvent = Effect.fn("Lark.toEvent")(function* (
   });
 });
 
-const forward =
-  (channel: PubSub.PubSub<Event>) =>
-  (payload: unknown): void => {
-    Effect.runFork(
-      Effect.gen(function* () {
-        const event = yield* toEvent(payload);
-        if (Option.isSome(event)) yield* PubSub.publish(channel, event.value);
-      }),
-    );
-  };
+const forward = Effect.fn("Lark.forward")(function* (
+  channel: PubSub.PubSub<Event>,
+  payload: unknown,
+) {
+  const event = yield* toEvent(payload);
+  if (Option.isSome(event)) yield* PubSub.publish(channel, event.value);
+});
 
 export interface Interface {
   readonly subscribe: (options: {
@@ -109,10 +105,11 @@ export const layer = Layer.effect(
     const api = yield* LarkAuth.Service;
     const connection = yield* RcRef.make({
       acquire: Effect.gen(function* () {
-        const credentials = yield* api.credentials();
+        const credentials = yield* api.credentials;
         yield* assertSoleConnection(credentials.request);
         const health = yield* SubscriptionRef.make<Health>(Health.Live());
-        const publishHealth = (next: Health) => Effect.runFork(SubscriptionRef.set(health, next));
+        const run = yield* FiberSet.makeRuntime();
+        const publishHealth = (next: Health) => run(SubscriptionRef.set(health, next));
         const terminal = yield* Deferred.make<never, SourceError>();
         const dispatcher = new EventDispatcher({ logger: sdkLogger });
         const channels = yield* RcMap.make({
@@ -122,14 +119,18 @@ export const layer = Layer.effect(
                 PubSub.unbounded<Event>(),
                 PubSub.shutdown,
               );
-              dispatcher.register({ [event]: forward(channel) });
+              dispatcher.register({
+                [event]: (payload: unknown) => {
+                  run(forward(channel, payload));
+                },
+              });
               return channel;
             }),
         });
         const ready = yield* Deferred.make<void, SourceError>();
         const abort = (error: SourceError) => {
-          Effect.runFork(Deferred.fail(terminal, error));
-          Effect.runFork(Deferred.fail(ready, error));
+          Deferred.doneUnsafe(terminal, Effect.fail(error));
+          Deferred.doneUnsafe(ready, Effect.fail(error));
         };
         // Effect masks interruption during acquisition, so register the socket before waiting for readiness or an interrupted watch leaks it.
         yield* Effect.acquireRelease(
@@ -139,7 +140,7 @@ export const layer = Layer.effect(
               appSecret: credentials.appSecret,
               domain: Domain.Lark,
               logger: sdkLogger,
-              onReady: () => Effect.runFork(Deferred.succeed(ready, undefined)),
+              onReady: () => Deferred.doneUnsafe(ready, Effect.void),
               onReconnecting: () =>
                 publishHealth(
                   Health.Degraded({

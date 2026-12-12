@@ -1,10 +1,10 @@
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { expect, test, vi } from "vitest";
 import { SourceName, type Source } from "../../src/source/contract.ts";
 import { connect } from "../support.ts";
 
 const blocked: Source = {
-  name: Schema.decodeUnknownSync(SourceName)("blocked"),
+  name: SourceName.make("blocked"),
   tools: {},
   events: [
     {

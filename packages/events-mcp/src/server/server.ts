@@ -131,12 +131,12 @@ const buildServer = (options: ServerOptions): McpServer => {
     Effect.gen(function* () {
       if (event.target === undefined) {
         if (target === undefined) return {};
-        return yield* Effect.fail(new Invalid({ message: `${event.name} does not take a target` }));
+        return yield* new Invalid({ message: `${event.name} does not take a target` });
       }
       if (target === undefined)
-        return yield* Effect.fail(
-          new Invalid({ message: `${event.name} needs a target. ${event.target.description}` }),
-        );
+        return yield* new Invalid({
+          message: `${event.name} needs a target. ${event.target.description}`,
+        });
       return yield* event.target
         .resolve(target)
         .pipe(
@@ -150,9 +150,7 @@ const buildServer = (options: ServerOptions): McpServer => {
     Effect.gen(function* () {
       const event = options.registry.get(name);
       if (event === undefined)
-        return yield* Effect.fail(
-          new Invalid({ message: `Unknown event: ${name}; choose a listed event` }),
-        );
+        return yield* new Invalid({ message: `Unknown event: ${name}; choose a listed event` });
       const params = yield* resolveParams(event, target);
       return {
         event: event.name,
@@ -231,9 +229,9 @@ const buildServer = (options: ServerOptions): McpServer => {
     return run(
       Effect.gen(function* () {
         if (params.cursor !== undefined && params.cursor !== null)
-          return yield* Effect.fail(
-            new Invalid({ message: "Events are live-only; omit cursor or set it to null" }),
-          );
+          return yield* new Invalid({
+            message: "Events are live-only; omit cursor or set it to null",
+          });
         const { target } = yield* decodeTarget(params.arguments ?? {});
         const armed = yield* arm(params.name, target);
         // OpenCode's automation filters the events and cancels the request to end the watch.

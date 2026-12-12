@@ -1,9 +1,12 @@
 import { Effect, Schema } from "effect";
 import { MAX_EVENT_BYTES } from "../limits.ts";
 
-export class Invalid extends Schema.TaggedError<Invalid>()("Arguments.Invalid", {
-  message: Schema.String,
-}) {}
+export class Invalid extends Schema.TaggedError<Invalid, { readonly brand: unique symbol }>()(
+  "Arguments.Invalid",
+  {
+    message: Schema.String,
+  },
+) {}
 
 const WatchId = Schema.NonEmptyString.pipe(Schema.brand("WatchId"));
 

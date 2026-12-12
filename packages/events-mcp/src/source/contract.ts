@@ -16,11 +16,17 @@ export type Health = Data.TaggedEnum<{
 }>;
 export const Health = Data.taggedEnum<Health>();
 
-export class Rejected extends Schema.TaggedError<Rejected>()("Source.Rejected", {
-  message: Schema.String,
-}) {}
+export class Rejected extends Schema.TaggedError<Rejected, { readonly brand: unique symbol }>()(
+  "Source.Rejected",
+  {
+    message: Schema.String,
+  },
+) {}
 
-export class Unavailable extends Schema.TaggedError<Unavailable>()("Source.Unavailable", {
+export class Unavailable extends Schema.TaggedError<
+  Unavailable,
+  { readonly brand: unique symbol }
+>()("Source.Unavailable", {
   message: Schema.String,
 }) {}
 
@@ -53,9 +59,12 @@ export interface EventType {
   ): Effect.Effect<Stream.Stream<Event, SourceError>, SourceError, Scope.Scope>;
 }
 
-export class ToolError extends Schema.TaggedError<ToolError>()("Tool.Failed", {
-  message: Schema.String,
-}) {}
+export class ToolError extends Schema.TaggedError<ToolError, { readonly brand: unique symbol }>()(
+  "Tool.Failed",
+  {
+    message: Schema.String,
+  },
+) {}
 
 export interface Tool {
   readonly description: string;

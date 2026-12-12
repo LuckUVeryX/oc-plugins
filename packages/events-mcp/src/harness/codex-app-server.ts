@@ -7,10 +7,10 @@ import { version } from "../version.ts";
 
 const TIMEOUT = "10 seconds";
 
-const RpcError = Schema.Struct({ code: Schema.Number, message: Schema.String });
+const RpcError = Schema.Struct({ code: Schema.Finite, message: Schema.String });
 
 const Frame = Schema.Struct({
-  id: Schema.optionalKey(Schema.Number),
+  id: Schema.optionalKey(Schema.Finite),
   result: Schema.optionalKey(Schema.Unknown),
   error: Schema.optionalKey(RpcError),
 });
@@ -127,12 +127,13 @@ const withSession = <A>(
     return yield* body(session);
   }).pipe(
     Effect.scoped,
-    Effect.timeout(TIMEOUT),
-    Effect.catchTag("TimeoutError", () =>
-      Effect.fail(
-        new WakeFailed({ message: unreachable(socketPath, `no answer within ${TIMEOUT}`) }),
-      ),
-    ),
+    Effect.timeoutOrElse({
+      duration: TIMEOUT,
+      orElse: () =>
+        Effect.fail(
+          new WakeFailed({ message: unreachable(socketPath, `no answer within ${TIMEOUT}`) }),
+        ),
+    }),
   );
 
 const ThreadRead = Schema.Struct({
@@ -148,13 +149,13 @@ const readThread = (session: Session, threadId: string): Effect.Effect<ThreadRea
     const result = yield* session.call("thread/read", { threadId });
     const decoded = Schema.decodeUnknownOption(ThreadRead)(result);
     if (decoded._tag === "None")
-      return yield* Effect.fail(
-        new WakeFailed({ message: "Codex returned an unexpected thread/read response" }),
-      );
+      return yield* new WakeFailed({
+        message: "Codex returned an unexpected thread/read response",
+      });
     if (decoded.value.thread.id !== threadId)
-      return yield* Effect.fail(
-        new WakeFailed({ message: `Codex answered for thread ${decoded.value.thread.id}` }),
-      );
+      return yield* new WakeFailed({
+        message: `Codex answered for thread ${decoded.value.thread.id}`,
+      });
     return decoded.value;
   });
 

@@ -7,7 +7,7 @@ import { connect } from "../support.ts";
 const Label = Schema.String.annotate({ identifier: "Label" });
 
 const source: Source = {
-  name: Schema.decodeUnknownSync(SourceName)("demo"),
+  name: SourceName.make("demo"),
   tools: {
     echo: makeTool({
       description: "Echo the label.",

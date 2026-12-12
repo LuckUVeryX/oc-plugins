@@ -99,7 +99,7 @@ const rejectionOf = async (
   const h = await connect({ sources: [source] });
   try {
     const failure = Schema.decodeUnknownSync(
-      Schema.Struct({ code: Schema.Number, message: Schema.String }),
+      Schema.Struct({ code: Schema.Finite, message: Schema.String }),
     )(await h.stream(args, event).done);
     return { failure, identifiers: socket.identifiers };
   } finally {

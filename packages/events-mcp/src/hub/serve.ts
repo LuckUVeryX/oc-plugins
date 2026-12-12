@@ -252,13 +252,14 @@ const connection = (socket: net.Socket, hub: Hub) => {
 
       const transport = new StdioServerTransport(input, socket);
       const closed = yield* Deferred.make<void>();
+      const runSync = Effect.runSyncWith(yield* Effect.context<never>());
       const server = yield* Server.make({ harness: hello.name, scope, watches: hub.watches });
       yield* Effect.acquireRelease(
         Effect.sync(() => {
           const handle = serveStdio(() => server, {
             legacy: "serve",
             transport,
-            onerror: (error) => Effect.runSync(Effect.logError(error)),
+            onerror: (error) => runSync(Effect.logError(error)),
           });
           const onclose = transport.onclose;
           transport.onclose = () => {
