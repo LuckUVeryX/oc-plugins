@@ -16,7 +16,15 @@
     "noImplicitOverride": true,
     "skipLibCheck": true,
     "jsx": "preserve",
-    "jsxImportSource": "@opentui/solid"
+    "jsxImportSource": "@opentui/solid",
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "unstableApiUsage": "off"
+        }
+      }
+    ]
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"]
 }

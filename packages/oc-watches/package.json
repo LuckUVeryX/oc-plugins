@@ -11,7 +11,7 @@
     "./tui": "./src/tui.tsx"
   },
   "scripts": {
-    "typecheck": "bun --bun tsc -p tsconfig.json"
+    "typecheck": "effect-tsgo tsc -p tsconfig.json"
   },
   "peerDependencies": {
     "@opencode/client": "2.4.1",

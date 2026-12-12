@@ -16,7 +16,7 @@
     }
   },
   "scripts": {
-    "typecheck": "bun --bun tsc -p tsconfig.json",
+    "typecheck": "effect-tsgo tsc -p tsconfig.json",
     "test": "bun --bun vitest run",
     "check": "bun run typecheck && bun run test"
   },

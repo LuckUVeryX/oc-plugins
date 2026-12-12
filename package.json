@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@effect/platform-bun": "4.1.0",
+    "@effect/tsgo": "0.68.1",
     "@effect/vitest": "4.1.0",
     "@larksuiteoapi/node-sdk": "1.76.0",
     "@modelcontextprotocol/client": "2.4.0",
