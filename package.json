@@ -20,9 +20,9 @@
     "check": "bun run check:metadata && bun run format:check && bun run lint && bun run typecheck && bun run test"
   },
   "devDependencies": {
-    "@effect/platform-bun": "4.1.0",
+    "@effect/platform-bun": "4.2.1",
     "@effect/tsgo": "0.68.1",
-    "@effect/vitest": "4.1.0",
+    "@effect/vitest": "4.2.1",
     "@larksuiteoapi/node-sdk": "1.76.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
@@ -36,7 +36,7 @@
     "@types/bun": "1.4.4",
     "@types/node": "25.0.3",
     "@types/ws": "8.18.2",
-    "effect": "4.1.0",
+    "effect": "4.2.1",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
     "socket.io-client": "4.8.4",
@@ -46,6 +46,12 @@
     "typescript-sdk-schema": "npm:typescript@5.9.3",
     "vitest": "5.1.0",
     "vitest-mock-extended": "5.1.1"
+  },
+  "overrides": {
+    "@effect/opentelemetry": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node-shared": "4.2.1",
+    "effect": "4.2.1"
   },
   "engines": {
     "bun": ">=1.4.2"

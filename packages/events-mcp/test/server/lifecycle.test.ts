@@ -40,28 +40,36 @@ test(
   },
 );
 
-test("a failed watch wakes the session, and unwatch does not", async () => {
-  const h = await connect({ harness: "claude" });
+test("a rejected Claude wake ends the watch with the delivery failure", async () => {
+  const h = await connect({
+    harness: "claude",
+    transport: (transport) => {
+      const send = transport.send.bind(transport);
+      let rejected = false;
+      transport.send = (message, options) => {
+        if (!rejected && "method" in message && message.method === "notifications/claude/channel") {
+          rejected = true;
+          return Promise.reject(new Error("channel unavailable"));
+        }
+        return send(message, options);
+      };
+    },
+  });
   try {
     await h.call("watch", {
       event: "lark.im.message.receive_v1",
-      id: "failing",
-      code: "throw new Error('missing secret')",
+      id: "delivery",
+      code: "return 'wake'",
     });
     h.publish({ eventId: "one", payload: { message: { chat_id: "oc_one" } } });
-    await vi.waitFor(() => expect(h.channel).toHaveLength(1));
-    expect(h.channel[0]).toEqual({
-      content: "Watch failing ended: code failed on one: ExecutionFailure: Error: missing secret",
-      meta: { watch_id: "failing", event: "lark.im.message.receive_v1" },
-    });
-
-    await h.call("watch", {
-      event: "lark.im.message.receive_v1",
-      id: "stopped",
-      code: "return null",
-    });
-    await h.call("unwatch", { id: "stopped" });
-    expect(h.channel).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(h.channel).toEqual([
+        {
+          content: "Watch delivery ended: Wake failed: channel unavailable",
+          meta: { watch_id: "delivery", event: "lark.im.message.receive_v1" },
+        },
+      ]),
+    );
   } finally {
     await h.close();
   }

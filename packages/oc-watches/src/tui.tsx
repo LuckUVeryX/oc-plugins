@@ -1,7 +1,7 @@
 import { isSessionNotFoundError } from "@opencode/client";
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import { Automation } from "@opencode/schema/automation";
-import { Cause, Duration, Effect, Fiber, Schedule, Schema } from "effect";
+import { Cause, Duration, Effect, Schedule, Schema } from "effect";
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show } from "solid-js";
 
 const refreshMs = 30_000;
@@ -74,10 +74,9 @@ function useWatches(sessionIDs: () => string[]) {
           kind: "ready",
           watches: automations.filter(isWatch),
         })),
-        Effect.catchTags({
-          UnknownError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
-          TimeoutError: () => Effect.succeed<WatchList>({ kind: "unavailable" }),
-        }),
+        Effect.catchTag(["UnknownError", "TimeoutError"], () =>
+          Effect.succeed<WatchList>({ kind: "unavailable" }),
+        ),
         Effect.tap((value) => Effect.sync(() => setResult(value))),
         Effect.repeat(Schedule.spaced(refreshMs)),
         Effect.catchTag("SchemaError", (e) =>
@@ -86,17 +85,17 @@ function useWatches(sessionIDs: () => string[]) {
       );
 
       if (previous?.[0] !== ids[0]) setResult({ kind: "loading" });
-      let fiber = Effect.runFork(refresh);
+      let cancel = Effect.runCallback(refresh);
       // Agents change watches during a run, so read them when a run in the tree ends.
       const restart = (event: { data: { sessionID: string } }) => {
         if (!ids.includes(event.data.sessionID)) return;
-        Effect.runFork(Fiber.interrupt(fiber));
-        fiber = Effect.runFork(refresh);
+        cancel();
+        cancel = Effect.runCallback(refresh);
       };
       const stops = runEnded.map((type) => context.data.on(type, restart));
       onCleanup(() => {
         stops.forEach((stop) => stop());
-        Effect.runFork(Fiber.interrupt(fiber));
+        cancel();
       });
     }),
   );

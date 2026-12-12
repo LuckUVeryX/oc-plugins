@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Effect, Stream } from "effect";
-import { TestClock } from "effect/testing";
 
 const expected = JSON.parse(await readFile(new URL("./expected.json", import.meta.url), "utf8"));
 const resolved = new Map();
@@ -184,6 +182,10 @@ for (const manifest of expected.packages) {
   assert.equal(typeof plugin.effect, "function");
   await dependency(entry, "effect", "effect");
   await dependency(entry, "@opencode/plugin", "@opencode/plugin/effect");
+  // OpenCode hosts the plugin. Its SDK can pin a different Effect release.
+  const sdk = import.meta.resolve("@opencode/plugin/effect");
+  const { Effect, Stream } = await import(import.meta.resolve("effect", sdk));
+  const { TestClock } = await import(import.meta.resolve("effect/testing", sdk));
   if (manifest.peerDependencies["@opencode/schema"]) {
     await dependency(entry, "@opencode/schema", "@opencode/schema/session");
   }
@@ -194,17 +196,7 @@ for (const manifest of expected.packages) {
   }
 
   if (manifest.name === "oc-fallback") {
-    const fallbacks = module.decodeFallbacks({ fallbacks: { "a/b": "c/d#ignored" } });
-    const input = {
-      errorType: "provider.free-limit",
-      kind: "primary",
-      model: { providerID: "a", id: "b", variant: "high" },
-      fallbacks,
-    };
-    assert.deepEqual(module.fallbackFor(input), { providerID: "c", id: "d", variant: "high" });
-    assert.equal(module.fallbackFor({ ...input, kind: "compaction" }), undefined);
-    assert.equal(module.fallbackFor({ ...input, errorType: "provider.rate-limit" }), undefined);
-    assert.throws(() => module.decodeFallbacks({ fallbacks: { invalid: "c/d" } }));
+    const model = { providerID: "a", id: "b", variant: "high" };
     const hooks = new Map();
     const switched = [];
     await Effect.runPromise(
@@ -217,10 +209,10 @@ for (const manifest of expected.packages) {
               switchModel: (request) => Effect.sync(() => switched.push(request)),
             },
           });
-          yield* hooks.get("model.request")({ sessionID: "ses_test", kind: "primary" });
+          yield* hooks.get("model.request")({ sessionID: "ses_test", kind: "primary", model });
           const event = {
             sessionID: "ses_test",
-            model: input.model,
+            model,
             error: { type: "provider.free-limit" },
           };
           yield* hooks.get("retry")(event);
@@ -234,7 +226,7 @@ for (const manifest of expected.packages) {
         }),
       ),
     );
-    console.log("fallback helpers, primary retry hook, variant, and switch passed");
+    console.log("primary retry hook, variant, and switch passed");
   }
 
   if (manifest.name === "oc-idle") {

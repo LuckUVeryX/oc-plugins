@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { connect } from "../support.ts";
 
-test("a watch armed with the watch tool wakes the session on the channel", async () => {
+test("Claude receives the watch result and no extra wake on unwatch", async () => {
   const h = await connect({ harness: "claude" });
   try {
     const listed = await h.call("list_events");
@@ -22,6 +22,8 @@ test("a watch armed with the watch tool wakes the session on the channel", async
       content: "wake: oc_one",
       meta: { watch_id: "pipeline", event: "lark.im.message.receive_v1" },
     });
+    await h.call("unwatch", { id: armed.id });
+    expect(h.channel).toHaveLength(1);
   } finally {
     await h.close();
   }

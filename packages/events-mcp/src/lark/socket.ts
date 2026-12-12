@@ -3,9 +3,7 @@ import {
   Clock,
   Context,
   DateTime,
-  Deferred,
   Effect,
-  FiberSet,
   Layer,
   Option,
   PubSub,
@@ -13,8 +11,6 @@ import {
   RcRef,
   Schema,
   type Scope,
-  Stream,
-  SubscriptionRef,
 } from "effect";
 import {
   Health,
@@ -23,6 +19,7 @@ import {
   type Feed,
   Unavailable,
 } from "../source/contract.ts";
+import { makeSubscription } from "../source/subscription.ts";
 import { LarkAuth } from "./auth.ts";
 import { getLark, type LarkRequester } from "./get.ts";
 import { sdkLogger } from "./sdk-logger.ts";
@@ -62,18 +59,19 @@ const EventEnvelope = Schema.Struct({
   create_time: Schema.optionalKey(Schema.String),
 });
 
-const toEvent = Effect.fn("Lark.toEvent")(function* (
-  payload: unknown,
-): Effect.fn.Return<Option.Option<Event>> {
-  const json = Schema.decodeUnknownOption(Schema.JsonObject)(payload);
+const decodePayload = Schema.decodeUnknownOption(Schema.JsonObject);
+const decodeEnvelope = Schema.decodeOption(EventEnvelope);
+
+const toEvent = (payload: unknown, now: number): Option.Option<Event> => {
+  const json = decodePayload(payload);
   if (Option.isNone(json)) return Option.none();
-  const envelope = Schema.decodeOption(EventEnvelope)(json.value);
+  const envelope = decodeEnvelope(json.value);
   if (Option.isNone(envelope) || envelope.value.schema !== "2.0")
     return Option.some({ payload: json.value });
   const { event_id: id, create_time: time } = envelope.value;
   const occurredAt =
     time === undefined || !/^\d+$/.test(time) ? Option.none() : DateTime.make(Number(time));
-  const staleBefore = (yield* Clock.currentTimeMillis) - STALE_EVENT_CUTOFF_MS;
+  const staleBefore = now - STALE_EVENT_CUTOFF_MS;
   if (Option.isSome(occurredAt) && DateTime.toEpochMillis(occurredAt.value) < staleBefore)
     return Option.none();
   return Option.some({
@@ -81,15 +79,7 @@ const toEvent = Effect.fn("Lark.toEvent")(function* (
     ...(Option.isNone(occurredAt) ? {} : { occurredAt: occurredAt.value }),
     payload: json.value,
   });
-});
-
-const forward = Effect.fn("Lark.forward")(function* (
-  channel: PubSub.PubSub<Event>,
-  payload: unknown,
-) {
-  const event = yield* toEvent(payload);
-  if (Option.isSome(event)) yield* PubSub.publish(channel, event.value);
-});
+};
 
 export interface Interface {
   readonly subscribe: (options: {
@@ -107,10 +97,10 @@ export const layer = Layer.effect(
       acquire: Effect.gen(function* () {
         const credentials = yield* api.credentials;
         yield* assertSoleConnection(credentials.request);
-        const health = yield* SubscriptionRef.make<Health>(Health.Live());
-        const run = yield* FiberSet.makeRuntime();
-        const publishHealth = (next: Health) => run(SubscriptionRef.set(health, next));
-        const terminal = yield* Deferred.make<never, SourceError>();
+        const { setHealth, ready, settle, fail, subscribe } = yield* makeSubscription(
+          Health.Live(),
+        );
+        const clock = yield* Clock.Clock;
         const dispatcher = new EventDispatcher({ logger: sdkLogger });
         const channels = yield* RcMap.make({
           lookup: (event: string) =>
@@ -121,17 +111,13 @@ export const layer = Layer.effect(
               );
               dispatcher.register({
                 [event]: (payload: unknown) => {
-                  run(forward(channel, payload));
+                  const item = toEvent(payload, clock.currentTimeMillisUnsafe());
+                  if (Option.isSome(item)) PubSub.publishUnsafe(channel, item.value);
                 },
               });
               return channel;
             }),
         });
-        const ready = yield* Deferred.make<void, SourceError>();
-        const abort = (error: SourceError) => {
-          Deferred.doneUnsafe(terminal, Effect.fail(error));
-          Deferred.doneUnsafe(ready, Effect.fail(error));
-        };
         // Effect masks interruption during acquisition, so register the socket before waiting for readiness or an interrupted watch leaks it.
         yield* Effect.acquireRelease(
           Effect.sync(() => {
@@ -140,40 +126,34 @@ export const layer = Layer.effect(
               appSecret: credentials.appSecret,
               domain: Domain.Lark,
               logger: sdkLogger,
-              onReady: () => Deferred.doneUnsafe(ready, Effect.void),
+              onReady: settle,
               onReconnecting: () =>
-                publishHealth(
+                setHealth(
                   Health.Degraded({
                     reason: "Lark connection reconnecting; events may be missed",
                   }),
                 ),
-              onReconnected: () => publishHealth(Health.Live()),
-              onError: (error) => abort(unavailable(error.message)),
+              onReconnected: () => setHealth(Health.Live()),
+              onError: (error) => fail(unavailable(error.message)),
             });
             void client
               .start({ eventDispatcher: dispatcher })
               .catch((error: unknown) =>
-                abort(unavailable(error instanceof Error ? error.message : String(error))),
+                fail(unavailable(error instanceof Error ? error.message : String(error))),
               );
             return client;
           }),
           (client) => Effect.sync(() => client.close({ force: true })),
         );
-        yield* Deferred.await(ready);
-        return { channels, health, terminal };
+        yield* ready;
+        return { channels, subscribe };
       }),
     });
     const subscribe: Interface["subscribe"] = Effect.fn("LarkSocket.subscribe")(
       function* (request: { readonly event: string }) {
-        const { channels, health, terminal } = yield* RcRef.get(connection);
+        const { channels, subscribe } = yield* RcRef.get(connection);
         const channel = yield* RcMap.get(channels, request.event);
-        const feed = yield* PubSub.subscribe(channel);
-        return {
-          events: Stream.fromSubscription(feed).pipe(
-            Stream.merge(Stream.fromEffect(Deferred.await(terminal))),
-          ),
-          health: SubscriptionRef.changes(health),
-        };
+        return yield* subscribe(channel);
       },
     );
     return Service.of({ subscribe });

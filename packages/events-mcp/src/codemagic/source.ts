@@ -107,7 +107,7 @@ const buildStatusUpdated = (
     // Codemagic repeats the status on step updates. A connect has no status, so the read supplies it.
     const toEvent = Effect.fnUntraced(function* (change: {
       readonly buildId: string;
-      readonly status?: string | undefined;
+      readonly status: string | undefined;
     }) {
       if (change.status !== undefined && sent.get(change.buildId) === change.status)
         return Result.failVoid;
@@ -120,12 +120,8 @@ const buildStatusUpdated = (
 
     const changes = updates.pipe(
       Stream.filter((update) =>
-        "buildId" in target
-          ? update.buildId === target.buildId
-          : update.context.appId === target.appId,
+        "buildId" in target ? update.buildId === target.buildId : update.appId === target.appId,
       ),
-      Stream.map(({ buildId, payload }) => ({ buildId, status: payload.status })),
-      Stream.filter(({ status }) => status !== undefined),
     );
     if ("buildId" in target) {
       const connects = health.pipe(

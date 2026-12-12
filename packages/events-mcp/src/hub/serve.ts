@@ -8,12 +8,11 @@ import {
   Deferred,
   Effect,
   Exit,
+  FiberSet,
   Layer,
   Logger,
-  Option,
-  Queue,
+  Result,
   Runtime,
-  Schema,
   Scope,
 } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -32,16 +31,13 @@ import { GitlabAuth } from "../gitlab/auth.ts";
 import { GitlabClient } from "../gitlab/client.ts";
 import { Gitlab } from "../gitlab/source.ts";
 import { GitlabSocket } from "../gitlab/socket.ts";
-import { isName, type Name } from "../harness/catalog.ts";
 import { LarkAuth } from "../lark/auth.ts";
 import { Lark } from "../lark/source.ts";
 import { LarkSocket } from "../lark/socket.ts";
 import { version } from "../version.ts";
 import { directories, ensureDirectory, lockPath, socketPath } from "./paths.ts";
-import { encodeReply, Hello, type Reply } from "./protocol.ts";
+import { encodeReply, type Hello, readHello, type Reply } from "./protocol.ts";
 
-const HELLO_TIMEOUT = "5 seconds";
-const MAX_HELLO_BYTES = 512;
 const RETIRE_AFTER = "1 second";
 // A proxy that spawns the hub connects within its own 60-second connect timeout.
 // A hub nobody connects to by then exits, for example when its proxy died first.
@@ -68,61 +64,6 @@ const listen = (entry: net.Server, path: string) =>
       resolve();
     });
   });
-
-type HelloResult =
-  | { readonly name: Name; readonly version: string; readonly rest: Buffer }
-  | { readonly reason: string };
-
-const parseHello = (
-  line: Buffer,
-): { readonly name: Name; readonly version: string } | { readonly reason: string } => {
-  let value: unknown;
-  try {
-    value = JSON.parse(line.toString("utf8"));
-  } catch {
-    return { reason: "the hello is not JSON" };
-  }
-  const decoded = Schema.decodeUnknownOption(Hello)(value);
-  if (Option.isNone(decoded)) return { reason: "the hello is missing harness or version" };
-  if (!isName(decoded.value.harness))
-    return { reason: `unknown harness "${decoded.value.harness}"` };
-  return { name: decoded.value.harness, version: decoded.value.version };
-};
-
-const readHello = (socket: net.Socket) =>
-  Effect.callback<HelloResult>((resume) => {
-    let buffered = Buffer.alloc(0);
-    const detach = () => {
-      socket.off("data", onData);
-      socket.off("close", onClose);
-      socket.pause();
-    };
-    const finish = (line?: Buffer, rest?: Buffer) => {
-      detach();
-      if (line === undefined || rest === undefined) {
-        resume(Effect.succeed({ reason: "the connection closed before its hello" }));
-        return;
-      }
-      const parsed = parseHello(line);
-      resume(Effect.succeed("reason" in parsed ? parsed : { ...parsed, rest }));
-    };
-    const onData = (chunk: Buffer) => {
-      buffered = Buffer.concat([buffered, chunk]);
-      const end = buffered.indexOf(0x0a);
-      if (end === -1) {
-        if (buffered.length > MAX_HELLO_BYTES) finish(undefined, undefined);
-        return;
-      }
-      finish(buffered.subarray(0, end), buffered.subarray(end + 1));
-    };
-    const onClose = () => finish();
-    socket.on("data", onData);
-    socket.on("close", onClose);
-    return Effect.sync(detach);
-  }).pipe(
-    Effect.timeoutOption(HELLO_TIMEOUT),
-    Effect.map(Option.getOrElse(() => ({ reason: `no hello within ${HELLO_TIMEOUT}` }))),
-  );
 
 const bind = (entry: net.Server, runtime: string) =>
   Effect.gen(function* () {
@@ -160,14 +101,12 @@ export class Service extends Context.Service<Service, Interface>()("@events-mcp/
 type Dependencies = Registry.Service | Feeds.Service | DecisionModel.Service;
 
 interface HubState {
-  connections: number;
   opencode: number;
   retiring: boolean;
 }
 
 interface Hub {
   readonly entry: net.Server;
-  readonly queue: Queue.Queue<net.Socket>;
   readonly state: HubState;
   readonly sockets: Set<net.Socket>;
   readonly scope: Scope.Scope;
@@ -175,7 +114,7 @@ interface Hub {
   readonly watches: Map<string, Watch>;
 }
 
-const idleNow = (hub: Hub) => hub.state.connections === 0 && Queue.sizeUnsafe(hub.queue) === 0;
+const idleNow = (hub: Hub) => !hub.state.retiring && hub.sockets.size === 0;
 
 // The read and the close run in one synchronous step so an arriving connection
 // cannot slip between them. A short settle first gives a harness that disposed
@@ -203,41 +142,40 @@ const evaluate = (hub: Hub) =>
 // A newer proxy retires an older hub unless an OpenCode session is connected.
 // OpenCode never restarts a failed local server, so replacing the hub would end
 // its watches for good. The close and the decision run in one synchronous step.
-const decide = (hub: Hub, hello: { readonly name: Name; readonly version: string }): Reply => {
+const decide = (hub: Hub, hello: Hello): Reply => {
   if (hub.state.retiring) return { status: "replaced" };
   if (Bun.semver.order(hello.version, version) > 0 && hub.state.opencode === 0) {
     hub.state.retiring = true;
     hub.entry.close();
     return { status: "replaced" };
   }
-  if (hello.name === "opencode") hub.state.opencode += 1;
+  if (hello.harness === "opencode") hub.state.opencode += 1;
   return { status: "accepted", version };
 };
 
 const connection = (socket: net.Socket, hub: Hub) => {
-  let held = false;
-  return Effect.scopedWith((scope) =>
+  return Effect.scoped(
     Effect.gen(function* () {
-      const hello = yield* readHello(socket);
-      if ("reason" in hello) {
-        yield* Effect.logWarning(`closed before its harness arrived: ${hello.reason}`);
+      const result = yield* Effect.result(readHello(socket));
+      if (Result.isFailure(result)) {
+        yield* Effect.logWarning(`closed before its harness arrived: ${result.failure}`);
         return;
       }
-      yield* Effect.logInfo(`connection opened: ${hello.name} ${hello.version}`);
+      const { frame: hello, rest } = result.success;
+      yield* Effect.logInfo(`connection opened: ${hello.harness} ${hello.version}`);
 
       const reply = yield* Effect.sync(() => decide(hub, hello));
       socket.write(encodeReply(reply));
       if (reply.status === "replaced") {
         // The proxy waits for this socket to close before it finds the new hub.
         // Leaving it open, unref'd, closes it only as this process exits.
-        held = true;
         hub.sockets.delete(socket);
         socket.unref();
-        yield* Effect.logInfo(`replacing hub ${version} for ${hello.name} ${hello.version}`);
+        yield* Effect.logInfo(`replacing hub ${version} for ${hello.harness} ${hello.version}`);
         yield* Deferred.succeed(hub.idle, undefined);
         return yield* Effect.never;
       }
-      if (hello.name === "opencode") {
+      if (hello.harness === "opencode") {
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             hub.state.opencode -= 1;
@@ -246,14 +184,18 @@ const connection = (socket: net.Socket, hub: Hub) => {
       }
 
       const input = new PassThrough();
-      input.write(hello.rest);
+      input.write(rest);
       socket.pipe(input);
       socket.once("close", () => input.end());
 
       const transport = new StdioServerTransport(input, socket);
       const closed = yield* Deferred.make<void>();
       const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-      const server = yield* Server.make({ harness: hello.name, scope, watches: hub.watches });
+      const server = yield* Server.make({
+        harness: hello.harness,
+        scope: yield* Effect.scope,
+        watches: hub.watches,
+      });
       yield* Effect.acquireRelease(
         Effect.sync(() => {
           const handle = serveStdio(() => server, {
@@ -274,7 +216,7 @@ const connection = (socket: net.Socket, hub: Hub) => {
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          if (!held) socket.destroy();
+          if (hub.sockets.has(socket)) socket.destroy();
         }),
       ),
       Effect.onExit(() => Effect.logInfo("connection closed")),
@@ -282,72 +224,61 @@ const connection = (socket: net.Socket, hub: Hub) => {
   );
 };
 
-const serve = (hub: Hub) =>
-  Effect.gen(function* () {
-    while (true) {
-      const socket = yield* Queue.take(hub.queue);
-      yield* Effect.forkScoped(
-        connection(socket, hub).pipe(
-          Effect.ensuring(
-            Effect.gen(function* () {
-              hub.state.connections -= 1;
-              yield* evaluate(hub);
-            }),
-          ),
-        ),
-      );
-    }
-  });
-
 export const layer: Layer.Layer<Service, never, Dependencies> = Layer.effect(
   Service,
   Effect.gen(function* () {
     const paths = yield* directories;
     yield* Effect.sync(() => ensureDirectory(paths.runtime));
 
-    const queue = yield* Queue.unbounded<net.Socket>();
-    const state: HubState = { connections: 0, opencode: 0, retiring: false };
-    const idle = yield* Deferred.make<void>();
+    const runConnection = yield* FiberSet.makeRuntime<Dependencies>();
+    const state: HubState = { opencode: 0, retiring: false };
     const sockets = new Set<net.Socket>();
-    const entry = net.createServer();
+    const entry = yield* Effect.acquireRelease(
+      Effect.sync(() => net.createServer()),
+      (entry) =>
+        Effect.sync(() => {
+          state.retiring = true;
+          // close() unlinks the socket. A replacement may already own the path.
+          if (entry.listening) entry.close();
+          for (const socket of sockets) socket.destroy();
+        }),
+    );
+    const hub: Hub = {
+      entry,
+      state,
+      sockets,
+      scope: yield* Effect.scope,
+      idle: yield* Deferred.make<void>(),
+      watches: new Map(),
+    };
 
-    // Attach the handler before listen. A connection accepted between listen and
-    // the first handler waits in the queue instead of being dropped.
+    // Connections can arrive before bind returns.
     entry.on("connection", (socket) => {
+      socket.on("error", () => socket.destroy());
       // A connection can still arrive after the listener closes. Nothing would serve
       // it, and left open it keeps this process alive while its proxy waits.
       if (state.retiring) {
         socket.destroy();
         return;
       }
+      // Track sockets synchronously through the end of their connection scope.
       sockets.add(socket);
-      socket.once("close", () => sockets.delete(socket));
-      state.connections += 1;
-      Queue.offerUnsafe(queue, socket);
+      runConnection(
+        connection(socket, hub).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              sockets.delete(socket);
+              yield* evaluate(hub);
+            }),
+          ),
+        ),
+      );
     });
 
-    if (!(yield* bind(entry, paths.runtime))) return Service.of({ done: Effect.void });
+    // The lock promise can still call listen until it settles.
+    const owned = yield* Effect.uninterruptible(bind(entry, paths.runtime));
+    if (!owned) return Service.of({ done: Effect.void });
 
-    // close() unlinks the socket. A replacement hub can bind the path after our
-    // close, so nothing may remove it again.
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        state.retiring = true;
-        if (entry.listening) entry.close();
-        for (const socket of sockets) socket.destroy();
-      }),
-    );
-
-    const hub: Hub = {
-      entry,
-      queue,
-      state,
-      sockets,
-      scope: yield* Effect.scope,
-      idle,
-      watches: new Map(),
-    };
-    yield* Effect.forkScoped(serve(hub));
     yield* Effect.forkIn(hub.scope)(
       Effect.sleep(STARTUP_GRACE).pipe(Effect.andThen(evaluate(hub))),
     );
@@ -360,13 +291,13 @@ const GitlabLayers = Layer.merge(GitlabSocket.layer, GitlabClient.layer).pipe(
   Layer.provideMerge(GitlabAuth.layer),
 );
 const CodemagicLayers = Layer.merge(CodemagicSocket.layer, CodemagicClient.layer);
-const SourceLayers = Layer.mergeAll(LarkLayers, GitlabLayers, CodemagicLayers).pipe(
-  Layer.provide(FetchHttpClient.layer),
-);
+const SourceLayers = Layer.mergeAll(LarkLayers, GitlabLayers, CodemagicLayers);
 const RegistryLayer = Registry.layer(
   Effect.all([Lark.source, Gitlab.source, Codemagic.source]),
 ).pipe(Layer.provide(SourceLayers));
-const CoreLayer = Layer.mergeAll(Feeds.layer, DecisionModel.layer, RegistryLayer);
+const CoreLayer = Layer.mergeAll(Feeds.layer, DecisionModel.layer, RegistryLayer).pipe(
+  Layer.provide(FetchHttpClient.layer),
+);
 
 export const main = () => {
   const program = Effect.gen(function* () {

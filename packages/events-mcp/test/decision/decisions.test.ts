@@ -1,5 +1,6 @@
 import { Generate } from "@opencode/schema/generate";
 import { Effect, Schema } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { expect, test, vi } from "vitest";
 import { makeDecisions, type DecideInput } from "../../src/decision/decision-model.ts";
 import { connect } from "../support.ts";
@@ -50,26 +51,26 @@ test("decide sends its input and surfaces model failures through the code and th
     },
   });
   try {
-    const decide = makeDecisions(model, async () => ({
+    const client = Effect.runSync(Effect.provide(HttpClient.HttpClient, FetchHttpClient.layer));
+    const decide = makeDecisions(model, client, async () => ({
       url: http.url.toString(),
       auth: undefined,
     }));
     const context = [{ type: "text" as const, text: "I am Pat." }];
-    const result = await Effect.runPromise(decide({ questions, input: context }));
-    expect(result).toMatchObject({ answers: answer.answers });
-    expect(bodies).toContainEqual({ model, questions, input: context });
-    fail = true;
-    await expect(Effect.runPromise(decide({ questions }))).rejects.toThrow("provider down");
     const h = await connect({ decide, harness: "claude" });
     try {
       await h.watch(
-        "model-failure",
-        `await tools.events.decide({ questions: ${JSON.stringify(questions)} }); return "ok"`,
+        "model",
+        `const result = await tools.events.decide(${JSON.stringify({ questions, input: context })}); return result.answers[1].name`,
       );
+      h.publish({ eventId: "first", payload: {} });
+      await vi.waitFor(() => expect(h.channel[0]?.content).toBe("c"));
+      expect(bodies).toEqual([{ model, questions, input: context }]);
+      fail = true;
       h.publish({ eventId: "model-event", payload: {} });
-      await vi.waitFor(() => expect(h.channel).toHaveLength(1));
-      expect(h.channel[0]?.content).toContain("code failed on model-event:");
-      expect(h.channel[0]?.content).toContain("provider down");
+      await vi.waitFor(() => expect(h.channel).toHaveLength(2));
+      expect(h.channel[1]?.content).toContain("code failed on model-event:");
+      expect(h.channel[1]?.content).toContain("provider down");
     } finally {
       await h.close();
     }

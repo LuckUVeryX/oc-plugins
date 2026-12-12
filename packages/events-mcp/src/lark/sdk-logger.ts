@@ -1,8 +1,6 @@
-import { Effect, Logger } from "effect";
+import { Context, Effect, Logger } from "effect";
 
-const write = (log: Effect.Effect<void>): void => {
-  Effect.runSync(log.pipe(Effect.provideService(Logger.LogToStderr, true)));
-};
+const write = Effect.runSyncWith(Context.make(Logger.LogToStderr, true));
 
 export const sdkLogger = {
   error: (...message: ReadonlyArray<unknown>) => write(Effect.logError(...message)),

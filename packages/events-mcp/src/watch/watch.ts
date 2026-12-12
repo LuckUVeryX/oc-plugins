@@ -1,4 +1,4 @@
-import { Cause, Clock, DateTime, Deferred, Effect, Schema, type Scope, Stream } from "effect";
+import { Cause, DateTime, Effect, Latch, Schema, Stream } from "effect";
 import { Health, type EventType, type Event, type SourceError } from "../source/contract.ts";
 import { Failed, type RunCode } from "../code/code.ts";
 import { Feeds } from "./feeds.ts";
@@ -24,14 +24,17 @@ class StepFailed extends Schema.TaggedError<StepFailed, { readonly brand: unique
   },
 ) {}
 
-interface WatchRunOptions {
+export interface Delivery {
+  /** Ends the watch with the reason it succeeds with. */
+  readonly until?: Effect.Effect<string>;
+  readonly runCode?: RunCode;
+  readonly notify: (notification: Notification) => Effect.Effect<void>;
+}
+
+interface WatchRunOptions extends Delivery {
   readonly eventType: EventType;
   readonly params: Schema.JsonObject;
   readonly eventTimeoutSeconds: number;
-  /** Ends the watch with the reason it succeeds with. */
-  readonly until: Effect.Effect<string>;
-  readonly runCode: RunCode;
-  readonly notify: (notification: Notification) => Effect.Effect<void>;
 }
 
 const messageOf = (cause: Cause.Cause<unknown>): string => {
@@ -41,47 +44,37 @@ const messageOf = (cause: Cause.Cause<unknown>): string => {
 
 export const runWatch = Effect.fn("Watch.run")(function* (
   options: WatchRunOptions,
-): Effect.fn.Return<string, SourceError, Feeds.Service | Scope.Scope> {
+): Effect.fn.Return<string, SourceError, Feeds.Service> {
   const feeds = yield* Feeds.Service;
   const announce = Health.$match({
     Live: () => options.notify({ type: "active" }),
     Degraded: ({ reason }) => options.notify({ type: "error", reason }),
   });
-  const deliver = (input: Event) =>
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      const occurredAt = input.occurredAt ?? DateTime.makeUnsafe(now);
-      const eventId = input.id ?? `local-${crypto.randomUUID()}`;
-      const delivered = {
-        eventId,
-        timestamp: DateTime.formatIso(occurredAt),
-        data: input.payload,
-      };
-      const result = yield* options.runCode(delivered).pipe(
+  const deliver = Effect.fnUntraced(function* (input: Event) {
+    const occurredAt = input.occurredAt ?? (yield* DateTime.now);
+    const eventId = input.id ?? `local-${crypto.randomUUID()}`;
+    const timestamp = DateTime.formatIso(occurredAt);
+    const name = options.eventType.name;
+    let data: Schema.Json = input.payload;
+    if (options.runCode) {
+      data = yield* options.runCode({ eventId, timestamp, data }).pipe(
         Effect.timeout(`${options.eventTimeoutSeconds} seconds`),
-        Effect.catchCause((cause) => {
-          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
-          return Effect.logWarning("Event step failed").pipe(
-            Effect.annotateLogs({ event: options.eventType.name, eventId }),
-            Effect.andThen(
-              Effect.fail(
-                new StepFailed({
-                  message: `code failed on ${eventId}: ${messageOf(cause)}`,
-                }),
-              ),
-            ),
-          );
-        }),
+        Effect.catchCause(
+          Effect.fnUntraced(function* (cause) {
+            if (Cause.hasInterruptsOnly(cause)) return yield* Effect.interrupt;
+            yield* Effect.logWarning("Event step failed").pipe(
+              Effect.annotateLogs({ event: name, eventId }),
+            );
+            return yield* new StepFailed({
+              message: `code failed on ${eventId}: ${messageOf(cause)}`,
+            });
+          }),
+        ),
       );
-      if (result === null) return;
-      yield* options.notify({
-        type: "event",
-        eventId,
-        name: options.eventType.name,
-        timestamp: delivered.timestamp,
-        data: result,
-      });
-    });
+      if (data === null) return;
+    }
+    yield* options.notify({ type: "event", eventId, name, timestamp, data });
+  });
   const session = Effect.gen(function* () {
     const feed = yield* feeds.acquire({
       eventType: options.eventType,
@@ -90,18 +83,16 @@ export const runWatch = Effect.fn("Watch.run")(function* (
     const events = options.eventType.watch
       ? yield* options.eventType.watch(options.params, feed.events)
       : feed.events;
-    const firstHealthAnnounced = yield* Deferred.make<void>();
+    const firstHealthAnnounced = yield* Latch.make();
     return yield* Effect.raceFirst(
       events.pipe(
-        Stream.runForEach((event) =>
-          Deferred.await(firstHealthAnnounced).pipe(Effect.andThen(deliver(event))),
-        ),
+        Stream.runForEach((event) => firstHealthAnnounced.whenOpen(deliver(event))),
         Effect.as("Events stopped arriving. Arm a new watch"),
-        Effect.catch((failure: SourceError | StepFailed) => Effect.succeed(failure.message)),
+        Effect.catch((failure) => Effect.succeed(failure.message)),
       ),
       feed.health.pipe(
         Stream.runForEach((value) =>
-          announce(value).pipe(Effect.andThen(Deferred.succeed(firstHealthAnnounced, undefined))),
+          announce(value).pipe(Effect.andThen(firstHealthAnnounced.open)),
         ),
         Effect.andThen(Effect.never),
       ),
@@ -111,7 +102,11 @@ export const runWatch = Effect.fn("Watch.run")(function* (
     Effect.andThen(options.notify({ type: "heartbeat" })),
     Effect.forever,
   );
-  const reason = yield* Effect.raceAllFirst([options.until, Effect.scoped(session), heartbeat]);
+  const reason = yield* Effect.raceAllFirst([
+    options.until ?? Effect.never,
+    Effect.scoped(session),
+    heartbeat,
+  ]);
   yield* options.notify({ type: "terminated", reason });
   return reason;
 });

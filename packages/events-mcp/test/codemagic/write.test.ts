@@ -15,6 +15,18 @@ const fake = (respond: () => Response) => {
   return { urls, client: makeClient({ token: Effect.succeed("test"), http }) };
 };
 
+test("codemagic_start sends no request with both refs or neither", async () => {
+  const { urls, client } = fake(() => new Response(null, { status: 400 }));
+  const start = makeStartTool(client);
+  for (const ref of [{}, { branch: "main", tag: "v1" }]) {
+    const error = await Effect.runPromise(
+      start.run({ appId: id, workflowId: "review", ...ref }).pipe(Effect.flip),
+    );
+    expect(error.message).toContain("exactly one of branch and tag");
+  }
+  expect(urls).toEqual([]);
+});
+
 test("codemagic_start sends the request once when Codemagic fails", async () => {
   const { urls, client } = fake(() => new Response("busy", { status: 503 }));
   await Effect.runPromise(

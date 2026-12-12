@@ -3,7 +3,7 @@ import { Effect, Record, Ref, Schema } from "effect";
 import { type Decide, DecideInput } from "../decision/decision-model.ts";
 import { ToolError, type Source, type Tool as SourceTool } from "../source/contract.ts";
 import { bytes, MAX_CODE_BYTES, MAX_EVENT_BYTES } from "../limits.ts";
-import { inputJsonSchema, makeTool } from "../source/tool.ts";
+import { makeTool } from "../source/tool.ts";
 
 export class Failed extends Schema.TaggedError<Failed, { readonly brand: unique symbol }>()(
   "Code.Failed",
@@ -54,9 +54,9 @@ export const makeWatchState: Effect.Effect<WatchState> = Effect.gen(function* ()
 const codeModeTool = (tool: SourceTool) =>
   Tool.make({
     description: tool.description,
-    input: inputJsonSchema(tool),
+    input: tool.inputSchema,
     output: Schema.Json,
-    execute: (input) => tool.run(input),
+    execute: tool.run,
   });
 
 const stateGet = (state: WatchState) =>

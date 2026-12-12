@@ -4,12 +4,10 @@ import {
   Duration,
   Effect,
   Layer,
-  HashMap,
   Option,
   Queue,
   RcRef,
   Redacted,
-  Ref,
   Schedule,
   Schema,
   Scope,
@@ -57,7 +55,7 @@ const ControlFrame = Schema.Union([
     reconnect: Schema.Boolean,
     reason: Schema.optionalKey(Schema.String),
   }),
-]).pipe(Schema.toTaggedUnion("type"));
+]);
 
 const MessageFrame = Schema.Struct({
   identifier: Schema.String,
@@ -100,16 +98,12 @@ type SessionEnd =
   | { readonly _tag: "Disconnected"; readonly reason: string }
   | { readonly _tag: "Fatal"; readonly error: SourceError };
 
-type SessionOutcome =
-  | { readonly _tag: "Opened" }
-  | { readonly _tag: "Unopened" }
-  | { readonly _tag: "Fatal" };
+type RetryDecision = "retry" | "reset" | "stop";
 
 interface Entry {
-  readonly identifier: string;
   readonly messages: Queue.Queue<Json, SourceError>;
   readonly settled: Deferred.Deferred<void, SourceError>;
-  readonly confirmed: Ref.Ref<boolean>;
+  confirmed: boolean;
 }
 
 const send = (socket: WebSocket, frame: unknown) =>
@@ -120,8 +114,6 @@ const send = (socket: WebSocket, frame: unknown) =>
         message: "Could not send the watch request to GitLab. Arm a new watch",
       }),
   });
-
-const sendQuiet = (socket: WebSocket, frame: unknown) => send(socket, frame).pipe(Effect.ignore);
 
 const frameDisconnect = (frame: {
   readonly reconnect: boolean;
@@ -141,12 +133,10 @@ const frameDisconnect = (frame: {
   };
 };
 
-const defaultBackoff = Schedule.exponential("500 millis").pipe(
-  Schedule.jittered,
-  Schedule.modifyDelay(({ duration }) =>
-    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
-  ),
-);
+const defaultBackoff = Schedule.min([
+  Schedule.exponential("500 millis").pipe(Schedule.jittered),
+  Schedule.spaced("30 seconds"),
+]);
 
 export const makeGitlabSocket: (
   options: GitlabSocketOptions,
@@ -160,41 +150,19 @@ export const makeGitlabSocket: (
   const connection = yield* RcRef.make({
     acquire: Effect.gen(function* () {
       const headers = yield* options.headers;
-      const connectionState = yield* Ref.make<ConnectionState>({ _tag: "Closed" });
-      const feeds = yield* Ref.make(HashMap.empty<string, Entry>());
+      // The session fiber owns state transitions. Serialize them with channel acquisition and release.
+      let state: ConnectionState = { _tag: "Closed" };
+      const feeds = new Map<string, Entry>();
       const mutex = yield* Semaphore.make(1);
       yield* SubscriptionRef.set(healthRef, Health.Degraded({ reason: "connecting" }));
-      const subscriptionSnapshot = Ref.get(feeds).pipe(
-        Effect.map((live) => Array.from(HashMap.values(live))),
-      );
 
       const publishLive = Effect.gen(function* () {
-        const current = yield* Ref.get(connectionState);
-        if (current._tag !== "Open") return;
-        const entries = yield* subscriptionSnapshot;
-        const confirmed = yield* Effect.forEach(entries, (entry) => Ref.get(entry.confirmed));
-        if (confirmed.every((value) => value)) yield* SubscriptionRef.set(healthRef, Health.Live());
+        if ((yield* SubscriptionRef.get(healthRef))._tag === "Live") return;
+        for (const entry of feeds.values()) if (!entry.confirmed) return;
+        yield* SubscriptionRef.set(healthRef, Health.Live());
       });
 
-      const deliver = (identifier: string, message: Json) =>
-        Effect.gen(function* () {
-          const entry = HashMap.get(yield* Ref.get(feeds), identifier);
-          if (Option.isNone(entry)) return;
-          yield* Queue.offer(entry.value.messages, message);
-        });
-
-      const confirm = (identifier: string) =>
-        mutex.withPermits(1)(
-          Effect.gen(function* () {
-            const entry = HashMap.get(yield* Ref.get(feeds), identifier);
-            if (Option.isNone(entry)) return;
-            yield* Ref.set(entry.value.confirmed, true);
-            yield* publishLive;
-            yield* Deferred.succeed(entry.value.settled, undefined);
-          }),
-        );
-
-      const failEntries = (entries: ReadonlyArray<Entry>, error: SourceError) =>
+      const failEntries = (entries: Iterable<Entry>, error: SourceError) =>
         Effect.forEach(
           entries,
           (entry) =>
@@ -204,17 +172,13 @@ export const makeGitlabSocket: (
           { discard: true },
         );
 
-      const reject = (identifier: Option.Option<string>) =>
+      const reject = (identifier: string | undefined) =>
         mutex.withPermits(1)(
           Effect.gen(function* () {
-            const entries = yield* subscriptionSnapshot;
             const targets: Array<Entry> = [];
-            for (const entry of entries) {
-              if (Option.isSome(identifier)) {
-                if (entry.identifier === identifier.value) targets.push(entry);
-              } else if (!(yield* Ref.get(entry.confirmed))) {
+            for (const [key, entry] of feeds) {
+              if (identifier === undefined ? !entry.confirmed : key === identifier)
                 targets.push(entry);
-              }
             }
             yield* failEntries(
               targets,
@@ -229,125 +193,97 @@ export const makeGitlabSocket: (
       const release = (identifier: string) =>
         mutex.withPermits(1)(
           Effect.gen(function* () {
-            const entry = HashMap.get(yield* Ref.get(feeds), identifier);
-            yield* Ref.update(feeds, HashMap.remove(identifier));
-            if (Option.isSome(entry)) yield* Queue.shutdown(entry.value.messages);
-            const current = yield* Ref.get(connectionState);
-            if (current._tag === "Open")
-              yield* sendQuiet(current.socket, { command: "unsubscribe", identifier });
+            const entry = feeds.get(identifier);
+            feeds.delete(identifier);
+            if (entry) yield* Queue.shutdown(entry.messages);
+            if (state._tag === "Open") {
+              yield* send(state.socket, { command: "unsubscribe", identifier }).pipe(Effect.ignore);
+              if (feeds.size > 0) yield* publishLive;
+            }
           }),
         );
 
-      const down = (end: SessionEnd) =>
+      const down = (end: SessionEnd): Effect.Effect<RetryDecision> =>
         mutex.withPermits(1)(
           Effect.gen(function* () {
-            if (end._tag === "Disconnected") {
-              yield* Ref.set(connectionState, { _tag: "Closed" });
-              return yield* SubscriptionRef.set(healthRef, Health.Degraded({ reason: end.reason }));
+            if (end._tag === "Fatal") {
+              state = { _tag: "Failed", error: end.error };
+              yield* failEntries(feeds.values(), end.error);
+              yield* SubscriptionRef.set(healthRef, Health.Degraded({ reason: end.error.message }));
+              return "stop" as const;
             }
-            yield* Ref.set(connectionState, { _tag: "Failed", error: end.error });
-            yield* failEntries(yield* subscriptionSnapshot, end.error);
-            yield* SubscriptionRef.set(healthRef, Health.Degraded({ reason: end.error.message }));
+            const opened = state._tag === "Open";
+            state = { _tag: "Closed" };
+            yield* SubscriptionRef.set(healthRef, Health.Degraded({ reason: end.reason }));
+            return opened ? ("reset" as const) : ("retry" as const);
           }),
         );
 
-      const handleFrame = (
-        frame: Schema.Schema.Type<typeof InboundFrame>,
-      ): Effect.Effect<Option.Option<SessionEnd>> => {
-        if (!("type" in frame))
-          return Effect.as(deliver(frame.identifier, frame.message), Option.none());
-        return ControlFrame.match(frame, {
-          welcome: () => Effect.succeedNone,
-          ping: () => Effect.succeedNone,
-          confirm_subscription: ({ identifier }) => Effect.as(confirm(identifier), Option.none()),
-          reject_subscription: ({ identifier }) =>
-            Effect.as(reject(Option.fromUndefinedOr(identifier)), Option.none()),
-          disconnect: (frame) => Effect.succeedSome(frameDisconnect(frame)),
-        });
-      };
-
       const openSession = (socket: WebSocket) =>
-        Effect.gen(function* () {
-          yield* Ref.set(connectionState, { _tag: "Open", socket });
-          const entries = yield* subscriptionSnapshot;
-          yield* Effect.forEach(
-            entries,
-            (entry) =>
-              Effect.gen(function* () {
-                yield* Ref.set(entry.confirmed, false);
-                yield* sendQuiet(socket, { command: "subscribe", identifier: entry.identifier });
-              }),
-            { discard: true },
-          );
-          yield* publishLive;
-        });
+        mutex.withPermits(1)(
+          Effect.gen(function* () {
+            for (const [identifier, entry] of feeds) {
+              entry.confirmed = false;
+              yield* send(socket, { command: "subscribe", identifier });
+            }
+            state = { _tag: "Open", socket };
+            yield* publishLive;
+          }),
+        );
 
       const session = Effect.fn("GitlabSocket.session")(function* (): Effect.fn.Return<
-        SessionOutcome,
+        RetryDecision,
         never,
         Scope.Scope
       > {
         const events = yield* Queue.unbounded<SocketEvent>();
-        const socket = yield* Effect.sync(
-          () =>
-            new WebSocket(options.url, {
-              headers: { ...headers },
-            }),
+        const socket = yield* Effect.acquireRelease(
+          Effect.sync(() => new WebSocket(options.url, { headers: { ...headers } })),
+          (socket) => Effect.sync(() => closeQuietly(socket)),
         );
-        yield* Effect.sync(() => attach(socket, events));
-        yield* Effect.addFinalizer(() => Effect.sync(() => closeQuietly(socket)));
+        attach(socket, events);
 
-        let welcomed = false;
-
-        const end = (outcome: SessionEnd): Effect.Effect<SessionOutcome> =>
-          Effect.gen(function* () {
-            yield* down(outcome);
-            if (outcome._tag === "Fatal") return { _tag: "Fatal" };
-            return { _tag: welcomed ? "Opened" : "Unopened" };
-          });
-
-        const lost = (reason: string): Effect.Effect<SessionOutcome> =>
-          welcomed ? end({ _tag: "Disconnected", reason }) : Effect.succeed({ _tag: "Unopened" });
+        const lost = (reason: string) =>
+          state._tag === "Open"
+            ? down({ _tag: "Disconnected", reason })
+            : Effect.succeed("retry" as const);
 
         while (true) {
           const next = yield* Queue.take(events).pipe(Effect.timeoutOption(pingTimeout));
-          if (Option.isNone(next)) {
-            closeQuietly(socket);
-            return yield* lost("ping timeout");
-          }
+          if (Option.isNone(next)) return yield* lost("ping timeout");
           const event = next.value;
-          switch (event._tag) {
-            case "Close":
-              return yield* lost(`socket closed (${event.code})`);
-            case "Error":
-              closeQuietly(socket);
-              return yield* lost(event.message);
-            case "Message": {
-              const frame = yield* decodeInbound(event.data).pipe(Effect.option);
-              if (Option.isNone(frame)) continue;
-              if (!welcomed) {
-                const control = frame.value;
-                if (!("type" in control)) continue;
-                if (control.type === "welcome") {
-                  yield* mutex.withPermits(1)(openSession(socket));
-                  welcomed = true;
-                  continue;
-                }
-                // A server can refuse the token before it welcomes the connection.
-                if (control.type === "disconnect") return yield* end(frameDisconnect(control));
-                continue;
-              }
-              const frameEnd = yield* handleFrame(frame.value);
-              if (Option.isSome(frameEnd)) {
-                closeQuietly(socket);
-                return yield* end(frameEnd.value);
-              }
-              break;
-            }
-            default: {
-              const _exhaustive: never = event;
-              return _exhaustive;
-            }
+          if (event._tag === "Close") return yield* lost(`socket closed (${event.code})`);
+          if (event._tag === "Error") return yield* lost(event.message);
+          const decoded = yield* decodeInbound(event.data).pipe(Effect.option);
+          if (Option.isNone(decoded)) continue;
+          const frame = decoded.value;
+          // GitLab can refuse the token before welcome.
+          if ("type" in frame && frame.type === "disconnect")
+            return yield* down(frameDisconnect(frame));
+          if (state._tag !== "Open") {
+            if (
+              "type" in frame &&
+              frame.type === "welcome" &&
+              !(yield* Effect.isSuccess(openSession(socket)))
+            )
+              return yield* down({ _tag: "Disconnected", reason: "subscribe send failed" });
+            continue;
+          }
+          if (!("type" in frame)) {
+            const entry = feeds.get(frame.identifier);
+            if (entry) yield* Queue.offer(entry.messages, frame.message);
+          } else if (frame.type === "reject_subscription") {
+            yield* reject(frame.identifier);
+          } else if (frame.type === "confirm_subscription") {
+            yield* mutex.withPermits(1)(
+              Effect.gen(function* () {
+                const entry = feeds.get(frame.identifier);
+                if (!entry) return;
+                entry.confirmed = true;
+                yield* publishLive;
+                yield* Deferred.succeed(entry.settled, undefined);
+              }),
+            );
           }
         }
       });
@@ -355,9 +291,9 @@ export const makeGitlabSocket: (
       const driver = Effect.fn("GitlabSocket.driver")(function* () {
         let step = yield* Schedule.toStepWithSleep(backoff);
         while (true) {
-          const outcome = yield* Effect.scoped(session());
-          if (outcome._tag === "Fatal") return;
-          if (outcome._tag === "Opened") step = yield* Schedule.toStepWithSleep(backoff);
+          const decision = yield* Effect.scoped(session());
+          if (decision === "stop") return;
+          if (decision === "reset") step = yield* Schedule.toStepWithSleep(backoff);
           yield* step(undefined);
         }
       });
@@ -367,20 +303,17 @@ export const makeGitlabSocket: (
       ) {
         const messages = yield* Queue.unbounded<Json, SourceError>();
         const settled = yield* Deferred.make<void, SourceError>();
-        const confirmed = yield* Ref.make(false);
-        const entry: Entry = { identifier, messages, settled, confirmed };
-        yield* mutex.withPermits(1)(
+        const register = mutex.withPermits(1)(
           Effect.gen(function* () {
-            const current = yield* Ref.get(connectionState);
-            if (current._tag === "Failed") return yield* current.error;
-            yield* Ref.update(feeds, HashMap.set(identifier, entry));
-            if (current._tag === "Open")
-              yield* send(current.socket, { command: "subscribe", identifier }).pipe(
-                Effect.tapError(() => Ref.update(feeds, HashMap.remove(identifier))),
+            if (state._tag === "Failed") return yield* state.error;
+            feeds.set(identifier, { messages, settled, confirmed: false });
+            if (state._tag === "Open")
+              yield* send(state.socket, { command: "subscribe", identifier }).pipe(
+                Effect.tapError(() => Effect.sync(() => feeds.delete(identifier))),
               );
           }),
         );
-        yield* Effect.addFinalizer(() => release(identifier));
+        yield* Effect.acquireRelease(register, () => release(identifier));
         yield* Deferred.await(settled);
         return Stream.fromQueue(messages);
       });

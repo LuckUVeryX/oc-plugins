@@ -113,25 +113,31 @@ const lines = (socket: net.Socket) => {
     });
 };
 
+const hello = '{"harness":"opencode","version":"0.0.0"}';
+
 const initializeOnArrival = async (path: string) => {
   const socket = await connectOnArrival(path);
   const next = lines(socket);
   try {
-    socket.write('{"harness":"opencode","version":"0.0.0"}\n');
-    const reply: unknown = JSON.parse(await next());
+    const responses = Promise.all([next(), next()]);
     socket.write(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2025-11-25",
-          capabilities: {},
-          clientInfo: { name: "cold-start", version: "0" },
-        },
-      }) + "\n",
+      hello.padEnd(512) +
+        "\n" +
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "cold-start", version: "0" },
+          },
+        }) +
+        "\n",
     );
-    const message: unknown = JSON.parse(await next());
+    const [first, second] = await responses;
+    const reply: unknown = JSON.parse(first);
+    const message: unknown = JSON.parse(second);
     return { reply, message };
   } finally {
     socket.destroy();
@@ -143,24 +149,7 @@ const cleanup = async (root: string) => {
   rmSync(root, { recursive: true, force: true });
 };
 
-test("two proxies started together share one hub", async () => {
-  const root = mkdtempSync(join(tmpdir(), "events-hub-test-"));
-  try {
-    const clients = await Promise.all([session(root, "opencode"), session(root, "claude")]);
-    try {
-      expect(socketExists(root)).toBe(true);
-      const log = readFileSync(join(root, "state", "hub.log"), "utf8");
-      const listening = log.split("\n").filter((line) => line.includes(": listening at "));
-      expect(listening).toHaveLength(1);
-    } finally {
-      await Promise.all(clients.map((client) => client.close()));
-    }
-  } finally {
-    await cleanup(root);
-  }
-}, 30_000);
-
-test("each connection gets the surface of its own harness", async () => {
+test("concurrent proxies share one private hub until both clients close", async () => {
   const root = mkdtempSync(join(tmpdir(), "events-hub-test-"));
   try {
     const [opencode, claude] = await Promise.all([
@@ -168,26 +157,45 @@ test("each connection gets the surface of its own harness", async () => {
       session(root, "claude"),
     ]);
     try {
-      expect(await toolNames(opencode)).not.toContain("watch");
-      expect(await toolNames(opencode)).not.toContain("list_events");
-      expect(await toolNames(claude)).toContain("watch");
-      expect(await toolNames(claude)).toContain("list_events");
+      expect(socketExists(root)).toBe(true);
+      expect(statSync(directory(root)).mode & 0o777).toBe(0o700);
+      const log = readFileSync(join(root, "state", "hub.log"), "utf8");
+      expect(log.split("\n").filter((line) => line.includes(": listening at "))).toHaveLength(1);
+      const native = await toolNames(opencode);
+      expect(native).not.toContain("watch");
+      expect(native).not.toContain("list_events");
+      expect(await toolNames(claude)).toEqual(expect.arrayContaining(["watch", "list_events"]));
       const events = await opencode.request({ method: "events/list", params: {} }, Events);
       expect(events.events.length).toBeGreaterThan(0);
     } finally {
       await Promise.all([opencode.close(), claude.close()]);
     }
+    expect(await waitFor(() => !socketExists(root))).toBe(true);
   } finally {
     await cleanup(root);
   }
 }, 30_000);
 
-test("the hub exits after its last connection closes", async () => {
+test("an oversized hello closes only the offending connection", async () => {
   const root = mkdtempSync(join(tmpdir(), "events-hub-test-"));
   try {
-    const opencode = await session(root, "opencode");
-    await opencode.close();
-    expect(await waitFor(() => !socketExists(root))).toBe(true);
+    const client = await session(root, "claude");
+    try {
+      const socket = net.connect({ path: join(directory(root), "hub.sock") });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          socket.once("error", reject);
+          socket.once("data", () => reject(new Error("hub replied to an oversized hello")));
+          socket.once("close", () => resolve());
+          socket.write(hello.padEnd(513) + "\n");
+        });
+      } finally {
+        socket.destroy();
+      }
+      expect(await toolNames(client)).toContain("watch");
+    } finally {
+      await client.close();
+    }
   } finally {
     await cleanup(root);
   }
@@ -237,19 +245,5 @@ test("a connection that arrives as the hub starts still initializes", async () =
       hub.kill("SIGKILL");
     });
     rmSync(root, { recursive: true, force: true });
-  }
-}, 30_000);
-
-test("the socket directory is created private", async () => {
-  const root = mkdtempSync(join(tmpdir(), "events-hub-test-"));
-  try {
-    const opencode = await session(root, "opencode");
-    try {
-      expect(statSync(directory(root)).mode & 0o777).toBe(0o700);
-    } finally {
-      await opencode.close();
-    }
-  } finally {
-    await cleanup(root);
   }
 }, 30_000);

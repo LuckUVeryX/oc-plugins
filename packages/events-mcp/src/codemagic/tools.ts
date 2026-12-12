@@ -39,7 +39,12 @@ export const makeStartTool = (client: CodemagicClient.Interface): Tool =>
       branch: Schema.optionalKey(Schema.NonEmptyString),
       tag: Schema.optionalKey(Schema.NonEmptyString),
       labels: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
-    }),
+    }).check(
+      Schema.makeFilter(
+        ({ branch, tag }) =>
+          (branch === undefined) !== (tag === undefined) || "Pass exactly one of branch and tag",
+      ),
+    ),
     run: ({ appId, workflowId, ...rest }) =>
       Effect.gen(function* () {
         const response = yield* client.send(
