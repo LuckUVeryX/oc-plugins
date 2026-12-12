@@ -3,22 +3,22 @@ import { Effect, Fiber, Layer, Option, Queue, Stream, SubscriptionRef } from "ef
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { CodemagicClient, makeClient } from "../../src/codemagic/client.ts";
-import { type BuildUpdate, CodemagicSocket } from "../../src/codemagic/socket.ts";
+import { CodemagicSocket, type StatusChange } from "../../src/codemagic/socket.ts";
 import { Codemagic } from "../../src/codemagic/source.ts";
 import { Health, Unavailable } from "../../src/source/contract.ts";
 
 const appId = "0000000000000000000000a1";
 const buildId = "0000000000000000000000b1";
 
-const update = (id: string, status?: string, app = appId): BuildUpdate => ({
+const update = (id: string, status: string, app = appId): StatusChange => ({
   buildId: id,
-  context: { appId: app },
-  payload: status === undefined ? {} : { status },
+  appId: app,
+  status,
 });
 
 const makeEvent = (client: CodemagicClient.Interface) =>
   Effect.gen(function* () {
-    const updates = yield* Queue.unbounded<BuildUpdate>();
+    const updates = yield* Queue.unbounded<StatusChange>();
     const health = yield* SubscriptionRef.make<Health>(Health.Live());
     const source = yield* Codemagic.source.pipe(
       Effect.provide(
@@ -43,7 +43,7 @@ const statuses = (
   params: { readonly appId: string } | { readonly buildId: string },
   count: number,
   drive: (feed: {
-    readonly send: (...updates: ReadonlyArray<BuildUpdate>) => Effect.Effect<void>;
+    readonly send: (...updates: ReadonlyArray<StatusChange>) => Effect.Effect<void>;
     readonly setHealth: (health: Health) => Effect.Effect<void>;
   }) => Effect.Effect<void>,
 ) =>
@@ -87,7 +87,6 @@ test("an app watch sends each change of its builds once, and outlives one it can
         update("gone", "failed"),
         update("broken", "failed"),
         update(buildId, "failed", "another app"),
-        update(buildId),
         update(buildId, "building"),
         update(buildId, "building"),
         update(buildId, "finished"),
