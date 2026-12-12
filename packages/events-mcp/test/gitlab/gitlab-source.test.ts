@@ -1,203 +1,107 @@
-import { expect, test } from "vitest";
-import { Effect, Fiber, Layer, Queue, Redacted, type Schema, type Scope, Stream } from "effect";
-import { GitlabSocket } from "../../src/gitlab/socket.ts";
-import { GitlabClient } from "../../src/gitlab/client.ts";
+import { expect, it } from "@effect/vitest";
+import { Effect, Redacted, type Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { GitlabAuth } from "../../src/gitlab/auth.ts";
+import { GitlabClient } from "../../src/gitlab/client.ts";
+import { GitlabSocket } from "../../src/gitlab/socket.ts";
 import { Gitlab } from "../../src/gitlab/source.ts";
-import type { GitlabIdentity } from "../../src/gitlab/token.ts";
-import { Health, type SourceError, type Source } from "../../src/source/contract.ts";
+import { Health } from "../../src/source/contract.ts";
 
-const identity: GitlabIdentity = {
-  token: Redacted.make("test-token"),
-  userId: 256,
-  username: "tester",
-};
-
-interface FakeSocket {
-  readonly socket: GitlabSocket.Interface;
-  readonly identifiers: Array<Schema.Json>;
-  readonly queues: Array<Queue.Queue<Schema.Json, SourceError>>;
-}
-
-const makeFakeSocket = (): FakeSocket => {
-  const identifiers: Array<Schema.Json> = [];
-  const queues: Array<Queue.Queue<Schema.Json, SourceError>> = [];
-  return {
-    identifiers,
-    queues,
-    socket: {
-      subscribe: (identifier) =>
-        Effect.gen(function* () {
-          identifiers.push(identifier);
-          const queue = yield* Queue.unbounded<Schema.Json, SourceError>();
-          queues.push(queue);
-          return Stream.fromQueue(queue);
-        }),
-      health: Stream.succeed(Health.Live()),
-    },
-  };
-};
-
-const client: GitlabClient.Interface = {
-  get: () => Effect.die(new Error("subscribe never reads GitLab")),
-};
-
-const makeSource = (socket: GitlabSocket.Interface): Effect.Effect<Source> =>
-  Gitlab.source.pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(
-          GitlabAuth.Service,
-          GitlabAuth.Service.of({
-            host: "gitlab.test",
-            identity: Effect.succeed(identity),
-          }),
-        ),
-        Layer.succeed(GitlabClient.Service, GitlabClient.Service.of(client)),
-        Layer.succeed(GitlabSocket.Service, GitlabSocket.Service.of(socket)),
-      ),
-    ),
-  );
-
-const runSource = <A, E>(
-  socket: GitlabSocket.Interface,
-  body: (source: Source) => Effect.Effect<A, E, Scope.Scope>,
-): Promise<A> =>
-  Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const source = yield* makeSource(socket);
-        return yield* body(source);
+const subscribe = Effect.fnUntraced(function* (
+  name: string,
+  params: Schema.JsonObject,
+  ...messages: Schema.Json[]
+) {
+  const identifiers: Schema.Json[] = [];
+  const source = yield* Gitlab.source.pipe(
+    Effect.provideService(GitlabAuth.Service, {
+      host: "gitlab.test",
+      identity: Effect.succeed({
+        token: Redacted.make("test-token"),
+        userId: 256,
+        username: "tester",
       }),
-    ),
+    }),
+    Effect.provideService(GitlabClient.Service, {
+      get: () => Effect.die(new Error("subscribe never reads GitLab")),
+    }),
+    Effect.provideService(GitlabSocket.Service, {
+      subscribe: (identifier) => {
+        identifiers.push(identifier);
+        return Effect.succeed(Stream.fromIterable(messages));
+      },
+      health: Stream.succeed(Health.Live()),
+    }),
   );
-
-const eventNamed = (source: Source, name: string) => {
   const event = source.events.find((candidate) => candidate.name === name);
-  if (event === undefined) throw new Error(`missing event ${name}`);
-  return event;
-};
-
-const onlyQueue = (fake: FakeSocket) => {
-  const queue = fake.queues[0];
-  if (queue === undefined) throw new Error("missing socket feed");
-  return queue;
-};
-
-test("drops the initial null and maps the next payload to an event", async () => {
-  const fake = makeFakeSocket();
-  const values = await runSource(fake.socket, (source) =>
-    Effect.gen(function* () {
-      const event = eventNamed(source, "ciPipelineStatusesUpdated");
-      const feed = yield* event.subscribe({ projectFullPath: "group/project" });
-      const fiber = yield* feed.events.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped);
-      const queue = onlyQueue(fake);
-      yield* Queue.offer(queue, {
-        result: { data: { ciPipelineStatusesUpdated: null } },
-        more: true,
-      });
-      yield* Queue.offer(queue, {
-        result: {
-          data: {
-            ciPipelineStatusesUpdated: {
-              id: "gid://gitlab/Ci::Pipeline/463669",
-              status: "FAILED",
-              updatedAt: "2026-11-21T08:00:00Z",
-            },
-          },
-        },
-        more: true,
-      });
-      return yield* Fiber.join(fiber);
-    }),
-  );
-  expect(values).toHaveLength(1);
-  const event = values[0];
-  if (event === undefined) throw new Error("missing event");
-  expect(event.id).toBeUndefined();
-  expect(event.payload).toEqual({
-    id: "gid://gitlab/Ci::Pipeline/463669",
-    status: "FAILED",
-    updatedAt: "2026-11-21T08:00:00Z",
-  });
+  if (!event) throw new Error(`missing event ${name}`);
+  const feed = yield* event.subscribe(params);
+  return { identifiers, events: yield* Stream.runCollect(feed.events) };
 });
 
-test("subscribes to merge requests as the token's user", async () => {
-  const fake = makeFakeSocket();
-  await runSource(fake.socket, (source) =>
-    Effect.scoped(eventNamed(source, "userMergeRequestUpdated").subscribe({})),
-  );
-  expect(fake.identifiers).toEqual([
-    expect.objectContaining({ variables: { userId: "gid://gitlab/User/256" } }),
-  ]);
-});
+it.effect("drops the initial null and delivers the next pipeline update", () =>
+  Effect.gen(function* () {
+    const pipeline = {
+      id: "gid://gitlab/Ci::Pipeline/463669",
+      status: "FAILED",
+      updatedAt: "2026-11-21T08:00:00Z",
+    };
+    const { events } = yield* subscribe(
+      "ciPipelineStatusesUpdated",
+      { projectFullPath: "group/project" },
+      { result: { data: { ciPipelineStatusesUpdated: null } }, more: true },
+      { result: { data: { ciPipelineStatusesUpdated: pipeline } }, more: true },
+    );
+    expect(events.map((event) => event.payload)).toEqual([pipeline]);
+    expect(events[0]?.id).toBeUndefined();
+  }),
+);
 
-test("subscribes to a merge request's notes and maps an updated signal", async () => {
-  const fake = makeFakeSocket();
-  const values = await runSource(fake.socket, (source) =>
-    Effect.gen(function* () {
-      const event = eventNamed(source, "noteable.notes_changed");
-      const feed = yield* event.subscribe({
-        projectId: 599,
-        noteableType: "merge_request",
-        noteableId: 48090,
-        noteableIid: 32,
-      });
-      const fiber = yield* feed.events.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped);
-      yield* Queue.offer(onlyQueue(fake), { event: "updated" });
-      return yield* Fiber.join(fiber);
-    }),
-  );
-  expect(fake.identifiers).toEqual([
-    {
-      channel: "Noteable::NotesChannel",
-      project_id: 599,
-      group_id: null,
-      noteable_type: "merge_request",
-      noteable_id: 48090,
-    },
-  ]);
-  const event = values[0];
-  if (event === undefined) throw new Error("missing event");
-  expect(event.id).toBeUndefined();
-  expect(event.occurredAt).toBeUndefined();
-  expect(event.payload).toEqual({
-    event: "updated",
-    projectId: 599,
-    noteableType: "merge_request",
-    noteableId: 48090,
-    noteableIid: 32,
-  });
-});
+it.effect("subscribes to merge requests as the token's user", () =>
+  Effect.gen(function* () {
+    const { identifiers } = yield* subscribe("userMergeRequestUpdated", {});
+    expect(identifiers).toEqual([
+      expect.objectContaining({ variables: { userId: "gid://gitlab/User/256" } }),
+    ]);
+  }),
+);
 
-test("delivers a merge request event whose updatedAt is old", async () => {
-  const fake = makeFakeSocket();
-  const values = await runSource(fake.socket, (source) =>
-    Effect.gen(function* () {
-      const event = eventNamed(source, "mergeRequestApprovalStateUpdated");
-      const feed = yield* event.subscribe({ issuableId: "gid://gitlab/MergeRequest/1" });
-      const fiber = yield* feed.events.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped);
-      yield* Queue.offer(onlyQueue(fake), {
-        result: {
-          data: {
-            mergeRequestApprovalStateUpdated: {
-              id: "gid://gitlab/MergeRequest/1",
-              iid: "32",
-              updatedAt: "2026-11-21T05:00:00Z",
-              approved: true,
-            },
-          },
-        },
-        more: true,
-      });
-      return yield* Fiber.join(fiber);
-    }),
-  );
-  const event = values[0];
-  if (event === undefined) throw new Error("missing event");
-  expect(event.payload).toMatchObject({
-    id: "gid://gitlab/MergeRequest/1",
-    updatedAt: "2026-11-21T05:00:00Z",
-    approved: true,
-  });
-});
+it.effect("subscribes to a merge request's notes and maps an updated signal", () =>
+  Effect.gen(function* () {
+    const params = {
+      projectId: 599,
+      noteableType: "merge_request",
+      noteableId: 48090,
+      noteableIid: 32,
+    };
+    const { identifiers, events } = yield* subscribe("noteable.notes_changed", params, {
+      event: "updated",
+    });
+    expect(identifiers).toEqual([
+      {
+        channel: "Noteable::NotesChannel",
+        project_id: 599,
+        group_id: null,
+        noteable_type: "merge_request",
+        noteable_id: 48090,
+      },
+    ]);
+    expect(events[0]?.payload).toEqual({ event: "updated", ...params });
+    expect(events[0]?.id).toBeUndefined();
+    expect(events[0]?.occurredAt).toBeUndefined();
+  }),
+);
+
+it.effect("delivers a merge request event whose updatedAt is old", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.UTC(2026, 0, 1));
+    const id = "gid://gitlab/MergeRequest/1";
+    const update = { id, iid: "32", updatedAt: "2000-01-01T05:00:00Z", approved: true };
+    const { events } = yield* subscribe(
+      "mergeRequestApprovalStateUpdated",
+      { issuableId: id },
+      { result: { data: { mergeRequestApprovalStateUpdated: update } }, more: true },
+    );
+    expect(events[0]?.payload).toMatchObject(update);
+  }),
+);
