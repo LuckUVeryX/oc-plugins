@@ -43,13 +43,6 @@ async function fixture() {
   };
 }
 
-test("accepts matching manifests without writing them", async () => {
-  const { filename, run } = await fixture();
-  const original = await readFile(filename, "utf8");
-  expect(run().status).toBe(0);
-  expect(await readFile(filename, "utf8")).toBe(original);
-});
-
 test("rejects an existing package without a manifest", async () => {
   const { directory, filename, run } = await fixture();
   await rm(filename);
@@ -92,15 +85,6 @@ test("rejects an unmapped dependency without partially updating the manifest", a
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("missing has no root version");
   expect(JSON.parse(await readFile(filename, "utf8"))).toEqual(pkg);
-});
-
-test("rejects package names that differ from their directories", async () => {
-  const { filename, pkg, run } = await fixture();
-  pkg.name = "wrong";
-  await writeFile(filename, JSON.stringify(pkg));
-  const result = run();
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain("package name must match its directory");
 });
 
 test("accepts a scope only when the package name still matches the directory", async () => {

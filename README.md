@@ -9,7 +9,9 @@ OpenCode plugins and a standalone events MCP server for Lark, GitLab, and Codema
 | [oc-watches](packages/oc-watches/README.md)   | See active event watches in the OpenCode terminal sidebar          |
 | [events-mcp](packages/events-mcp/README.md)   | Wake sessions on Lark, GitLab, and Codemagic events over MCP stdio |
 
-Tested with OpenCode 2.4.1 and Effect 4.1.0. No build step is required.
+Tested with the OpenCode 2.4.1 SDK and Effect 4.2.1. No build step is required.
+The workspace overrides the SDK's Effect 4.1.0 pin so plugin hooks and schemas
+share one set of Effect types. The override only applies in this checkout.
 
 ## Install
 
