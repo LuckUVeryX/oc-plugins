@@ -100,9 +100,11 @@ try {
     const label = selection.length === 1 ? selection[0].directory : "combined";
     const consumer = join(temporary, label);
     await mkdir(consumer);
+    // OpenCode uses npm's resolver to install each plugin without preinstalled peers.
+    const plugin = selection.length === 1 && !selection[0].manifest.bin;
     const dependencies = {};
     for (const { manifest, artifact } of selection) {
-      Object.assign(dependencies, manifest.peerDependencies);
+      if (!plugin) Object.assign(dependencies, manifest.peerDependencies);
       dependencies[manifest.name] = artifact;
     }
     await writeFile(
@@ -124,7 +126,12 @@ try {
         versions: policy.devDependencies,
       }),
     );
-    run(process.execPath, ["install", "--ignore-scripts"], consumer, `${label}: install`);
+    run(
+      plugin ? "npm" : process.execPath,
+      ["install", "--ignore-scripts", "--no-audit"],
+      consumer,
+      `${label}: install`,
+    );
     const output = run(process.execPath, ["verify.mjs"], consumer, `${label}: behavior`);
     console.log(`PASS ${label}\n${output.trim()}`);
   }
