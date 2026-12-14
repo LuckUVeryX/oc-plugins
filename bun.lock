@@ -36,7 +36,7 @@
     },
     "packages/events-mcp": {
       "name": "@luckuveryx/events-mcp",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "bin": {
         "events-mcp": "./src/main.ts",
       },
@@ -54,7 +54,7 @@
     },
     "packages/oc-fallback": {
       "name": "oc-fallback",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "peerDependencies": {
         "@opencode/plugin": "2.4.1",
         "effect": "4.1.0",
@@ -62,7 +62,7 @@
     },
     "packages/oc-idle": {
       "name": "oc-idle",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "peerDependencies": {
         "@opencode/plugin": "2.4.1",
         "@opencode/schema": "2.4.1",
@@ -71,7 +71,7 @@
     },
     "packages/oc-watches": {
       "name": "oc-watches",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "peerDependencies": {
         "@opencode/client": "2.4.1",
         "@opencode/plugin": "2.4.1",
