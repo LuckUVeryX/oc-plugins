@@ -18,7 +18,7 @@ export const resolveToken = (host: string) =>
       Effect.tryPromise((signal) =>
         exec("glab", ["config", "get", "token", "--host", host], { signal, timeout: 2_000 }),
       ).pipe(
-        Effect.flatMap(({ stdout }) => Schema.decodeUnknownEffect(Secret)(stdout)),
+        Effect.flatMap(({ stdout }) => Schema.decodeEffect(Secret)(stdout)),
         Effect.mapError(() => missing),
       ),
     ),
