@@ -144,7 +144,7 @@ test("a build Codemagic answers with its HTML page is rejected", async () => {
   );
   const error = await Effect.runPromise(
     Effect.gen(function* () {
-      const { event } = yield* makeEvent(makeClient({ token: Effect.succeed("test"), http }));
+      const { event } = yield* makeEvent(makeClient({ token: "test", http }));
       if (event.target === undefined) throw new Error("missing target");
       return yield* event.target
         .resolve(`https://codemagic.io/app/${appId}/build/${buildId}`)

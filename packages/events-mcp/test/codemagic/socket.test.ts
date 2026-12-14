@@ -41,7 +41,7 @@ const startServer = (
   };
 };
 
-const token = Effect.succeed("test-token");
+const token = "test-token";
 
 test("skips step patches and broadcasts only flat status changes", async () => {
   const server = startServer();

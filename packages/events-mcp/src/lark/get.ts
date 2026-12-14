@@ -1,7 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { ToolError, type Tool } from "../source/contract.ts";
 import { GetInput, makeTool, validPath } from "../source/tool.ts";
-import type { LarkAuth } from "./auth.ts";
 
 const Envelope = Schema.Struct({
   code: Schema.Finite,
@@ -44,16 +43,10 @@ export const getLark = Effect.fn("Lark.get")(function* (
   return envelope.data ?? null;
 });
 
-export const makeGetTool = (api: LarkAuth.Interface): Tool =>
+export const makeGetTool = (request: LarkRequester): Tool =>
   makeTool({
     description:
       "Read Lark data with the app's permissions, for example to resolve a chat_id or read a message before arming a watch, or from inside its code. path starts with /, stays under /open-apis, and carries no query string or percent escapes. Pass parameters in query and page with page_token. Returns the response's data. Lark API errors include the API code and message.",
     input: GetInput,
-    run: (input) =>
-      Effect.gen(function* () {
-        const credentials = yield* api.credentials.pipe(
-          Effect.mapError((error) => new ToolError({ message: error.message })),
-        );
-        return yield* getLark(credentials.request, input);
-      }),
+    run: (input) => getLark(request, input),
   });

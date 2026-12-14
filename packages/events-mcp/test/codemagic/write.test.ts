@@ -12,7 +12,7 @@ const fake = (respond: () => Response) => {
     urls.push(request.url);
     return Effect.succeed(HttpClientResponse.fromWeb(request, respond()));
   });
-  return { urls, client: makeClient({ token: Effect.succeed("test"), http }) };
+  return { urls, client: makeClient({ token: "test", http }) };
 };
 
 test("codemagic_start sends no request with both refs or neither", async () => {

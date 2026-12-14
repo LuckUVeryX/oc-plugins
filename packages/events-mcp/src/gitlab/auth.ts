@@ -1,7 +1,7 @@
 import { Config, Context, Duration, Effect, Exit, Layer } from "effect";
 import { HttpClient } from "effect/http";
 import { type SourceError } from "../source/contract.ts";
-import { resolveIdentity, type GitlabIdentity } from "./token.ts";
+import { resolveToken, validate, type GitlabIdentity } from "./token.ts";
 
 export interface Interface {
   readonly host: string;
@@ -19,8 +19,9 @@ export const layer = Layer.effect(
       Effect.orDie,
     );
     if (host.trim() === "") return yield* Effect.die(new Error("GITLAB_HOST must not be empty"));
+    const token = yield* resolveToken(host);
     const identity = yield* Effect.cachedWithTTL(
-      resolveIdentity(host).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+      validate({ host, token }).pipe(Effect.provideService(HttpClient.HttpClient, http)),
       (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
     );
     return Service.of({ host, identity });

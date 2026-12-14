@@ -10,7 +10,7 @@ test("codemagic_get cannot leave /api/v3 with the token", async () => {
     urls.push(url.toString());
     return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data: [] })));
   });
-  const tool = makeGetTool(makeClient({ token: Effect.succeed("test"), http }));
+  const tool = makeGetTool(makeClient({ token: "test", http }));
   for (const path of ["/../x", "//evil.test", "/\\evil.test", "/%2e%2e/x", "/.\t./x", "/x?y=1"])
     await Effect.runPromise(tool.run({ path }).pipe(Effect.flip));
   expect(urls).toEqual([]);

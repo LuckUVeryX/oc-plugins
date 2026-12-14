@@ -38,7 +38,9 @@ You need Bun 1.4.4, and one of OpenCode 2.4.1, Claude Code 2.1.330, or Codex 0.1
 - **GitLab.** `GITLAB_TOKEN` with `read_api` and `read_repository`, or `glab` logged in. Set `GITLAB_HOST` for self-managed GitLab.
 - **Codemagic.** `CODEMAGIC_TOKEN`, a Codemagic API token.
 
-Put the credentials in the environment that starts the client, not in config files.
+Set credentials in the client's environment. The hub lists only sources with credentials at startup.
+
+If your bot already subscribes to Lark, set `LARK_APP_ID` and `LARK_APP_SECRET` to `""` in every client's MCP environment. [Restart the hub](docs/reference.md#the-hub).
 
 ### OpenCode
 

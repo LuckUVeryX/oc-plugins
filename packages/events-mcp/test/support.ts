@@ -27,7 +27,6 @@ import { Feeds } from "../src/watch/feeds.ts";
 import { makeGetTool, type LarkRequester } from "../src/lark/get.ts";
 import type { Name as HarnessName } from "../src/harness/catalog.ts";
 
-const larkApp = { appId: "cli_0123456789abcdef", appSecret: "offline" };
 const lark = SourceName.make("lark");
 const other = SourceName.make("other");
 const larkMessage = "lark.im.message.receive_v1";
@@ -64,7 +63,7 @@ export async function connect(
     {
       name: lark,
       tools: {
-        get: makeGetTool({ credentials: Effect.succeed({ ...larkApp, request }) }),
+        get: makeGetTool(request),
       },
       instructions: "Lark instructions.",
       events: [

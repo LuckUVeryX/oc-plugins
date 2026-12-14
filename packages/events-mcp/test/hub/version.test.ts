@@ -1,11 +1,9 @@
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { Schema } from "effect";
+import type { Client } from "@modelcontextprotocol/client";
+import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   closeSync,
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -22,31 +20,6 @@ import { expect, test } from "vitest";
 
 const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
 const nodeModules = fileURLToPath(new URL("../../../../node_modules", import.meta.url));
-
-const Tools = Schema.toStandardSchemaV1(
-  Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) }),
-);
-
-const environment = (root: string) => {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env))
-    if (value !== undefined && !key.startsWith("LARK_")) env[key] = value;
-  delete env.GITLAB_TOKEN;
-  delete env.CODEX_HOME;
-  env["EVENTS_MCP_HUB_DIR"] = root;
-  return env;
-};
-
-const waitFor = async (check: () => boolean, timeoutMs = 10_000) => {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return check();
-};
-
-const socketExists = (root: string) => existsSync(join(root, "run", "hub.sock"));
 
 const listening = (root: string) => {
   const log = readFileSync(join(root, "state", "hub.log"), "utf8");
@@ -94,32 +67,6 @@ const startHub = async (main: string, root: string) => {
     throw new Error("the hub did not create its socket");
   return child;
 };
-
-const session = async (
-  main: string,
-  root: string,
-  harness: string,
-  stderr: "ignore" | "pipe" = "ignore",
-) => {
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [main, harness],
-    env: environment(root),
-    stderr,
-  });
-  let diagnostics = "";
-  transport.stderr?.on("data", (chunk) => {
-    diagnostics += String(chunk);
-  });
-  const client = new Client({ name: "hub-test", version: "0" });
-  await client.connect(transport);
-  return { client, transport, diagnostics: () => diagnostics };
-};
-
-const toolNames = async (client: Client) =>
-  (await client.request({ method: "tools/list", params: {} }, Tools)).tools.map(
-    (tool) => tool.name,
-  );
 
 test("a newer proxy replaces an older hub when no OpenCode session is connected", async () => {
   const root = mkdtempSync(join(tmpdir(), "events-hub-version-"));

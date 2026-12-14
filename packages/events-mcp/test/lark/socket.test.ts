@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Fiber, Layer, Schema, type Scope } from "effect";
+import { Effect, Fiber, Layer, Schema, type Scope } from "effect";
 import { expect, test, vi } from "vitest";
 import { LarkAuth } from "../../src/lark/auth.ts";
 import { LarkSocket } from "../../src/lark/socket.ts";
@@ -38,11 +38,9 @@ const fakeApi = (requester: LarkRequester) =>
   Layer.succeed(
     LarkAuth.Service,
     LarkAuth.Service.of({
-      credentials: Effect.succeed({
-        appId: "cli_0123456789abcdef",
-        appSecret: "offline",
-        request: requester,
-      }),
+      appId: "cli_0123456789abcdef",
+      appSecret: "offline",
+      request: requester,
     }),
   );
 
@@ -175,22 +173,5 @@ test("refuses to connect while another app connection is online", async () => {
           ),
         ),
     { request: async () => ({ code: 0, msg: "", data: { online_instance_cnt: 1 } }) },
-  );
-});
-
-test("a watch without Lark credentials is rejected and names both variables", async () => {
-  await Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const context = yield* Layer.build(
-          LarkSocket.layer.pipe(Layer.provideMerge(LarkAuth.layer)),
-        );
-        const source = yield* Lark.source.pipe(Effect.provide(context));
-        const error = yield* messageEvent(source).subscribe({}).pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "Source.Rejected" });
-        expect(error.message).toContain("LARK_APP_ID");
-        expect(error.message).toContain("LARK_APP_SECRET");
-      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({})))),
-    ),
   );
 });

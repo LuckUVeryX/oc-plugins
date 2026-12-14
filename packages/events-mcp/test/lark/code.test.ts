@@ -77,13 +77,7 @@ test("Lark GET rejects unsafe paths", async () => {
         {
           name: SourceName.make("lark"),
           tools: {
-            get: makeGetTool({
-              credentials: Effect.succeed({
-                appId: "cli_0123456789abcdef",
-                appSecret: "offline",
-                request,
-              }),
-            }),
+            get: makeGetTool(request),
           },
           events: [],
           instructions: "",

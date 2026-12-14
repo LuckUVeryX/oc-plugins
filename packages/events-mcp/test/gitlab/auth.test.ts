@@ -30,13 +30,12 @@ test("the auth layer retries a failed token check and caches the success", async
     ),
   );
   const identity = Context.get(context, GitlabAuth.Service);
-  const failure = await Effect.runPromise(
-    Effect.flip(identity.identity).pipe(Effect.provide(config)),
-  );
+  expect(attempts).toBe(0);
+  const failure = await Effect.runPromise(Effect.flip(identity.identity));
   expect(failure._tag).toBe("Source.Unavailable");
-  const first = await Effect.runPromise(identity.identity.pipe(Effect.provide(config)));
+  const first = await Effect.runPromise(identity.identity);
   expect(first.username).toBe("tester");
-  const second = await Effect.runPromise(identity.identity.pipe(Effect.provide(config)));
+  const second = await Effect.runPromise(identity.identity);
   expect(second.username).toBe("tester");
   expect(attempts).toBe(2);
 });

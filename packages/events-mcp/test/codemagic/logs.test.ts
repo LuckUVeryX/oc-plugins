@@ -27,7 +27,7 @@ const readLog = (logs: Readonly<Record<string, string>>, ran = true) => {
     return Effect.succeed(HttpClientResponse.fromWeb(request, response));
   });
   return Effect.runPromise(
-    makeLogsTool(makeClient({ token: Effect.succeed("test"), http })).run({ buildId, stepId }),
+    makeLogsTool(makeClient({ token: "test", http })).run({ buildId, stepId }),
   );
 };
 

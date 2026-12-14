@@ -1,8 +1,7 @@
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
 import { Schema } from "effect";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,58 +10,11 @@ import { expect, test } from "vitest";
 
 const main = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 
-const Tools = Schema.toStandardSchemaV1(
-  Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) }),
-);
-
 const Events = Schema.toStandardSchemaV1(
   Schema.Struct({ events: Schema.Array(Schema.Struct({ name: Schema.String })) }),
 );
 
-const environment = (root: string) => {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env))
-    if (value !== undefined && !key.startsWith("LARK_")) env[key] = value;
-  delete env.GITLAB_TOKEN;
-  delete env.CODEX_HOME;
-  env["EVENTS_MCP_HUB_DIR"] = root;
-  return env;
-};
-
 const directory = (root: string) => join(root, "run");
-
-const session = async (
-  root: string,
-  harness: string,
-  extra: Record<string, string> = {},
-  mode: "auto" | "legacy" = "auto",
-) => {
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [main, harness],
-    env: { ...environment(root), ...extra },
-    stderr: "ignore",
-  });
-  const client = new Client({ name: "hub-test", version: "0" }, { versionNegotiation: { mode } });
-  await client.connect(transport);
-  return client;
-};
-
-const toolNames = async (client: Client) =>
-  (await client.request({ method: "tools/list", params: {} }, Tools)).tools.map(
-    (tool) => tool.name,
-  );
-
-const waitFor = async (check: () => boolean, timeoutMs = 10_000) => {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return check();
-};
-
-const socketExists = (root: string) => existsSync(join(directory(root), "hub.sock"));
 
 // A proxy retries connect until the hub socket appears. The hub may accept that
 // connection before its listen callback runs, so a connection made on arrival
@@ -152,9 +104,9 @@ const cleanup = async (root: string) => {
 test("concurrent proxies share one private hub until both clients close", async () => {
   const root = mkdtempSync(join(tmpdir(), "events-hub-test-"));
   try {
-    const [opencode, claude] = await Promise.all([
-      session(root, "opencode"),
-      session(root, "claude"),
+    const [{ client: opencode }, { client: claude }] = await Promise.all([
+      session(main, root, "opencode"),
+      session(main, root, "claude"),
     ]);
     try {
       expect(socketExists(root)).toBe(true);
@@ -164,9 +116,13 @@ test("concurrent proxies share one private hub until both clients close", async 
       const native = await toolNames(opencode);
       expect(native).not.toContain("watch");
       expect(native).not.toContain("list_events");
+      expect(native).toContain("gitlab_get");
+      expect(native).not.toContainEqual(expect.stringMatching(/^(lark|codemagic)_/));
       expect(await toolNames(claude)).toEqual(expect.arrayContaining(["watch", "list_events"]));
       const events = await opencode.request({ method: "events/list", params: {} }, Events);
-      expect(events.events.length).toBeGreaterThan(0);
+      const names = events.events.map((event) => event.name);
+      expect(names).toContain("gitlab.ciPipelineStatusesUpdated");
+      expect(names).not.toContainEqual(expect.stringMatching(/^(lark|codemagic)\./));
     } finally {
       await Promise.all([opencode.close(), claude.close()]);
     }
@@ -179,7 +135,7 @@ test("concurrent proxies share one private hub until both clients close", async 
 test("an oversized hello closes only the offending connection", async () => {
   const root = mkdtempSync(join(tmpdir(), "events-hub-test-"));
   try {
-    const client = await session(root, "claude");
+    const { client } = await session(main, root, "claude");
     try {
       const socket = net.connect({ path: join(directory(root), "hub.sock") });
       try {
@@ -234,7 +190,15 @@ test("a connection that arrives as the hub starts still initializes", async () =
   try {
     const { reply, message } = await initializeOnArrival(join(directory(root), "hub.sock"));
     expect(reply).toMatchObject({ status: "accepted" });
-    expect(message).toMatchObject({ result: { protocolVersion: "2025-11-25" } });
+    expect(message).toMatchObject({
+      result: {
+        protocolVersion: "2025-11-25",
+        instructions: expect.stringContaining("gitlab_get"),
+      },
+    });
+    expect(message).toMatchObject({
+      result: { instructions: expect.not.stringMatching(/lark|codemagic/i) },
+    });
   } finally {
     await new Promise<void>((resolve) => {
       if (hub.exitCode !== null) {
