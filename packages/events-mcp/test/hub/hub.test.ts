@@ -1,7 +1,7 @@
 import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
 import { Schema } from "effect";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -181,10 +181,11 @@ test("a hello-less connection does not keep an unserved hub alive", async () => 
   }
 }, 30_000);
 
-test("a connection that arrives as the hub starts still initializes", async () => {
+test("a connection on startup sees GitLab with only a glab login", async () => {
   const root = mkdtempSync(join(tmpdir(), "events-hub-test-"));
+  writeFileSync(join(root, "glab"), "#!/bin/sh\necho offline\n", { mode: 0o700 });
   const hub = spawn(process.execPath, [main, "hub"], {
-    env: environment(root),
+    env: { ...environment(root), GITLAB_TOKEN: "", PATH: root },
     stdio: "ignore",
   });
   try {
