@@ -46,6 +46,15 @@ async function located(from, name) {
 }
 
 async function verifyExecutable(name) {
+  const env = {
+    ...process.env,
+    EVENTS_MCP_HUB_DIR: join(process.cwd(), "hub"),
+    LARK_APP_ID: "cli_0000000000000001",
+    LARK_APP_SECRET: "offline",
+    GITLAB_HOST: "gitlab.invalid",
+    GITLAB_TOKEN: "offline",
+    CODEMAGIC_TOKEN: "offline",
+  };
   const signal = AbortSignal.timeout(10_000);
   const child = Bun.spawn(
     [
@@ -61,12 +70,7 @@ async function verifyExecutable(name) {
       stdout: "pipe",
       stderr: "pipe",
       signal,
-      env: {
-        ...process.env,
-        EVENTS_MCP_HUB_DIR: join(process.cwd(), "hub"),
-        LARK_APP_ID: "cli_0000000000000001",
-        LARK_APP_SECRET: "offline",
-      },
+      env,
     },
   );
   const stderr = new Response(child.stderr).text();
@@ -130,12 +134,7 @@ async function verifyExecutable(name) {
       stdout: "pipe",
       stderr: "pipe",
       signal: closedSignal,
-      env: {
-        ...process.env,
-        EVENTS_MCP_HUB_DIR: join(process.cwd(), "hub"),
-        LARK_APP_ID: "cli_0000000000000001",
-        LARK_APP_SECRET: "offline",
-      },
+      env,
     },
   );
   const closedStderr = new Response(closed.stderr).text();

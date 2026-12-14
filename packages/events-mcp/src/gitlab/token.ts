@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { Config, Effect, Option, Redacted, Schema } from "effect";
+import { Config, Effect, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { Rejected, type SourceError, Unavailable } from "../source/contract.ts";
+import { Rejected, Secret, Unavailable } from "../source/contract.ts";
 
 export interface GitlabIdentity {
   readonly token: Redacted.Redacted<string>;
@@ -10,28 +10,18 @@ export interface GitlabIdentity {
   readonly username: string;
 }
 
-const missing = (host: string): SourceError =>
-  new Rejected({
-    message: `No GitLab token for ${host}. Set GITLAB_TOKEN, or authenticate glab so \`glab config get token --host ${host}\` returns one.`,
-  });
-
 const exec = promisify(execFile);
 
-const fromGlab = (host: string): Effect.Effect<Redacted.Redacted<string>, SourceError> =>
-  Effect.tryPromise({
-    try: async () => {
-      const { stdout } = await exec("glab", ["config", "get", "token", "--host", host], {
-        encoding: "utf8",
-      });
-      return stdout.trim();
-    },
-    catch: () => missing(host),
-  }).pipe(
-    Effect.filterOrFail(
-      (token) => token.length > 0,
-      () => missing(host),
+export const resolveToken = (host: string) =>
+  Config.schema(Secret, "GITLAB_TOKEN").pipe(
+    Effect.catch((missing) =>
+      Effect.tryPromise((signal) =>
+        exec("glab", ["config", "get", "token", "--host", host], { signal, timeout: 2_000 }),
+      ).pipe(
+        Effect.flatMap(({ stdout }) => Schema.decodeUnknownEffect(Secret)(stdout)),
+        Effect.mapError(() => missing),
+      ),
     ),
-    Effect.map(Redacted.make),
   );
 
 const UserResponse = Schema.Struct({
@@ -39,7 +29,7 @@ const UserResponse = Schema.Struct({
   username: Schema.String,
 });
 
-const validate = Effect.fn("GitlabToken.validate")(function* (input: {
+export const validate = Effect.fn("GitlabToken.validate")(function* (input: {
   readonly host: string;
   readonly token: Redacted.Redacted<string>;
 }) {
@@ -72,17 +62,4 @@ const validate = Effect.fn("GitlabToken.validate")(function* (input: {
     ),
   );
   return { token: input.token, userId: user.id, username: user.username };
-});
-
-export const resolveIdentity = Effect.fn("GitlabToken.resolve")(function* (host: string) {
-  const configured = yield* Config.Redacted("GITLAB_TOKEN").pipe(
-    Config.option,
-    Effect.orElseSucceed(() => Option.none()),
-  );
-  const value = Option.getOrUndefined(configured);
-  const token =
-    value === undefined || Redacted.value(value).trim().length === 0
-      ? yield* fromGlab(host)
-      : Redacted.make(Redacted.value(value).trim());
-  return yield* validate({ host, token });
 });

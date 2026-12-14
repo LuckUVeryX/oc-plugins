@@ -5,21 +5,10 @@ import {
   HttpClientRequest,
   type HttpClientResponse,
 } from "effect/http";
-import { Rejected, type SourceError, Unavailable } from "../source/contract.ts";
+import { Rejected, Secret, type SourceError, Unavailable } from "../source/contract.ts";
 import type { GetInput } from "../source/tool.ts";
 
-const missing = new Rejected({
-  message: "No Codemagic API token. Set CODEMAGIC_TOKEN.",
-});
-
-export const token: Effect.Effect<string, SourceError> = Config.Redacted("CODEMAGIC_TOKEN").pipe(
-  Effect.map((value) => Redacted.value(value).trim()),
-  Effect.mapError(() => missing),
-  Effect.filterOrFail(
-    (value) => value !== "",
-    () => missing,
-  ),
-);
+export const token = Config.schema(Secret, "CODEMAGIC_TOKEN").pipe(Effect.map(Redacted.value));
 
 export interface Interface {
   /** Sends a request with the token. Fails on an error status, except 404 and 409. */
@@ -37,7 +26,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@events-mcp/CodemagicClient") {}
 
 export const makeClient = (options: {
-  readonly token: Effect.Effect<string, SourceError>;
+  readonly token: string;
   readonly http: HttpClient.HttpClient;
 }): Interface => {
   const send = Effect.fnUntraced(function* (
@@ -45,7 +34,7 @@ export const makeClient = (options: {
     label: string,
   ) {
     const response = yield* options.http
-      .execute(HttpClientRequest.setHeader(request, "x-auth-token", yield* options.token))
+      .execute(HttpClientRequest.setHeader(request, "x-auth-token", options.token))
       .pipe(
         Effect.mapError(
           () => new Unavailable({ message: `Could not reach Codemagic for ${label}` }),
@@ -84,14 +73,15 @@ export const makeClient = (options: {
   return { send, read };
 };
 
-export const layer = Layer.effect(
-  Service,
-  HttpClient.HttpClient.pipe(
-    Effect.provide(FetchHttpClient.layer),
-    // A redirect could carry the token to another host.
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-    Effect.map((http) => Service.of(makeClient({ token, http }))),
-  ),
-);
+export const layer = (token: string) =>
+  Layer.effect(
+    Service,
+    HttpClient.HttpClient.pipe(
+      Effect.provide(FetchHttpClient.layer),
+      // A redirect could carry the token to another host.
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+      Effect.map((http) => Service.of(makeClient({ token, http }))),
+    ),
+  );
 
 export * as CodemagicClient from "./client.ts";

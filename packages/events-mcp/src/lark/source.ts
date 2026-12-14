@@ -29,7 +29,7 @@ export const source: Effect.Effect<Source, never, LarkAuth.Service | LarkSocket.
     }));
     return {
       name: SourceName.make("lark"),
-      tools: { get: makeGetTool(auth) },
+      tools: { get: makeGetTool(auth.request) },
       events,
       instructions:
         "Lark: read with lark_get to find a chat, message, or user id before arming a watch, or from inside its code.",

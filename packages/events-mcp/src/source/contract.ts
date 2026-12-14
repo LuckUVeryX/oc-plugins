@@ -3,6 +3,7 @@ import { Data, Schema } from "effect";
 
 export const SourceName = Schema.NonEmptyString.pipe(Schema.brand("SourceName"));
 export type SourceName = typeof SourceName.Type;
+export const Secret = Schema.Redacted(Schema.Trim.check(Schema.isNonEmpty()));
 
 export interface Event {
   readonly id?: string;

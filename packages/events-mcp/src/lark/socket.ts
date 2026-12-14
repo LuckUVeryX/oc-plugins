@@ -92,10 +92,9 @@ export class Service extends Context.Service<Service, Interface>()("@events-mcp/
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const api = yield* LarkAuth.Service;
+    const credentials = yield* LarkAuth.Service;
     const connection = yield* RcRef.make({
       acquire: Effect.gen(function* () {
-        const credentials = yield* api.credentials;
         yield* assertSoleConnection(credentials.request);
         const { setHealth, ready, settle, fail, subscribe } = yield* makeSubscription(
           Health.Live(),

@@ -2,7 +2,9 @@ import { BunRuntime } from "@effect/platform-bun";
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
 import { Flock } from "@opencode/util/flock";
 import {
+  Array,
   Cause,
+  type Config,
   ConfigProvider,
   Context,
   Deferred,
@@ -25,6 +27,7 @@ import { CodemagicSocket } from "../codemagic/socket.ts";
 import { DecisionModel } from "../decision/decision-model.ts";
 import { Feeds } from "../watch/feeds.ts";
 import { Registry } from "../source/registry.ts";
+import type { Source } from "../source/contract.ts";
 import { Server } from "../server/server.ts";
 import type { Watch } from "../server/tools.ts";
 import { GitlabAuth } from "../gitlab/auth.ts";
@@ -290,11 +293,28 @@ const LarkLayers = LarkSocket.layer.pipe(Layer.provideMerge(LarkAuth.layer));
 const GitlabLayers = Layer.merge(GitlabSocket.layer, GitlabClient.layer).pipe(
   Layer.provideMerge(GitlabAuth.layer),
 );
-const CodemagicLayers = Layer.merge(CodemagicSocket.layer, CodemagicClient.layer);
-const SourceLayers = Layer.mergeAll(LarkLayers, GitlabLayers, CodemagicLayers);
+const CodemagicLayers = Layer.unwrap(
+  Effect.map(CodemagicClient.token, (token) =>
+    Layer.merge(CodemagicSocket.layer(token), CodemagicClient.layer(token)),
+  ),
+);
+
+const configured = <A, R>(
+  source: Effect.Effect<Source, never, A>,
+  layer: Layer.Layer<A, Config.ConfigError, R>,
+) =>
+  Layer.build(layer).pipe(
+    Effect.flatMap((context) => Effect.provide(source, context)),
+    Effect.option,
+  );
+
 const RegistryLayer = Registry.layer(
-  Effect.all([Lark.source, Gitlab.source, Codemagic.source]),
-).pipe(Layer.provide(SourceLayers));
+  Effect.all([
+    configured(Lark.source, LarkLayers),
+    configured(Gitlab.source, GitlabLayers),
+    configured(Codemagic.source, CodemagicLayers),
+  ]).pipe(Effect.map(Array.getSomes)),
+);
 const CoreLayer = Layer.mergeAll(Feeds.layer, DecisionModel.layer, RegistryLayer).pipe(
   Layer.provide(FetchHttpClient.layer),
 );

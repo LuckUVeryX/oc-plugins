@@ -12,7 +12,6 @@ import {
 import { io } from "socket.io-client";
 import { Health, Rejected, type SourceError } from "../source/contract.ts";
 import { makeSubscription } from "../source/subscription.ts";
-import { token } from "./client.ts";
 
 // Most updates patch a step and carry no status.
 const BuildUpdate = Schema.Struct({
@@ -46,12 +45,11 @@ const rejected = new Rejected({
 
 export const makeSocket = (options: {
   readonly url: string;
-  readonly token: Effect.Effect<string, SourceError>;
+  readonly token: string;
 }): Effect.Effect<Interface, never, Scope.Scope> =>
   Effect.gen(function* () {
     const connection = yield* RcRef.make({
       acquire: Effect.gen(function* () {
-        const token = yield* options.token;
         const { run, setHealth, ready, settle, fail, subscribe } = yield* makeSubscription(
           Health.Degraded({ reason: "connecting" }),
         );
@@ -61,7 +59,7 @@ export const makeSocket = (options: {
             io(options.url, {
               forceNew: true,
               transports: ["websocket"],
-              extraHeaders: { "x-auth-token": token },
+              extraHeaders: { "x-auth-token": options.token },
             }),
           ),
           (socket) => Effect.sync(() => socket.disconnect()),
@@ -110,9 +108,10 @@ export const makeSocket = (options: {
     };
   });
 
-export const layer = Layer.effect(
-  Service,
-  makeSocket({ url: "wss://ws2.codemagic.io", token }).pipe(Effect.map(Service.of)),
-);
+export const layer = (token: string) =>
+  Layer.effect(
+    Service,
+    makeSocket({ url: "wss://ws2.codemagic.io", token }).pipe(Effect.map(Service.of)),
+  );
 
 export * as CodemagicSocket from "./socket.ts";
