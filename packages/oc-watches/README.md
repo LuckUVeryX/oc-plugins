@@ -1,8 +1,8 @@
 # oc-watches
 
-See active event watches and their expiration in the OpenCode session sidebar.
-The section appears by default when the sidebar is visible and the session or
-one of its subagent sessions has active watches.
+See active event watches and recurring automations in the OpenCode session
+sidebar. The section appears when the session or one of its subagent sessions
+has any.
 
 ## Install
 

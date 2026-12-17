@@ -1,7 +1,7 @@
 import { isSessionNotFoundError } from "@opencode/client";
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import { Automation } from "@opencode/schema/automation";
-import { Cause, Duration, Effect, Schedule, Schema } from "effect";
+import { Cause, Duration, Effect, Option, Schedule, Schema } from "effect";
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show } from "solid-js";
 
 const refreshMs = 30_000;
@@ -14,23 +14,11 @@ const decodeAutomationList = Schema.decodeUnknownEffect(
   Schema.Array(Schema.toEncoded(Automation.Info)),
 );
 type AutomationRow = typeof Automation.Info.Encoded;
-type Watch = AutomationRow & {
-  trigger: Extract<AutomationRow["trigger"], { type: "event" }>;
-  status: Exclude<AutomationRow["status"], "done">;
-};
 type WatchList =
   | { kind: "loading" }
   | { kind: "unavailable" }
-  | { kind: "ready"; watches: Watch[] }
+  | { kind: "ready"; watches: readonly AutomationRow[] }
   | { kind: "incompatible"; detail: string };
-
-function notExpired(watch: Watch, now: number) {
-  return watch.expires === undefined || watch.expires > now;
-}
-
-function isWatch(automation: AutomationRow): automation is Watch {
-  return automation.trigger.type === "event" && automation.status !== "done";
-}
 
 function sameIDs(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((id, index) => id === b[index]);
@@ -72,7 +60,7 @@ function useWatches(sessionIDs: () => string[]) {
         Effect.flatMap((lists) => decodeAutomationList(lists.flat())),
         Effect.map((automations): WatchList => ({
           kind: "ready",
-          watches: automations.filter(isWatch),
+          watches: automations,
         })),
         Effect.catchTag(["UnknownError", "TimeoutError"], () =>
           Effect.succeed<WatchList>({ kind: "unavailable" }),
@@ -103,11 +91,34 @@ function useWatches(sessionIDs: () => string[]) {
   return result;
 }
 
-function remainingTime(ms: number) {
-  const { days, hours, minutes } = Duration.parts(Duration.millis(ms));
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  return minutes > 0 ? `${minutes}m` : "<1m";
+const expiryTime = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function toRow({ name, expires, status, trigger }: AutomationRow, now: number) {
+  if (status !== "active" || (expires !== undefined && expires <= now)) return [];
+  switch (trigger.type) {
+    case "at":
+      return [];
+    case "event":
+      return [
+        {
+          name,
+          marker: "●",
+          detail: expires === undefined ? undefined : expiryTime.format(expires),
+        },
+      ];
+    case "every": {
+      const ms = Automation.durationMillis(trigger.every);
+      const detail = Option.isSome(ms) ? Duration.format(Duration.millis(ms.value)) : trigger.every;
+      return [{ name, marker: "↻", detail }];
+    }
+    case "cron":
+      return [{ name, marker: "▦", detail: trigger.cron.trim() }];
+  }
 }
 
 function WatchSidebar(props: { sessionID: string }) {
@@ -117,11 +128,7 @@ function WatchSidebar(props: { sessionID: string }) {
     const value = result();
     if (value.kind !== "ready") return [];
     const now = Date.now();
-    return value.watches.flatMap((watch) => {
-      if (watch.status !== "active" || !notExpired(watch, now)) return [];
-      const { name, expires } = watch;
-      return [{ name, expiry: expires === undefined ? "No expiry" : remainingTime(expires - now) }];
-    });
+    return value.watches.flatMap((watch) => toRow(watch, now));
   });
 
   return (
@@ -136,19 +143,14 @@ function WatchSidebar(props: { sessionID: string }) {
           </text>
           <Index each={rows()}>
             {(row) => (
-              <box flexDirection="row" gap={1}>
-                <text
-                  fg={context.theme.text.base}
-                  flexGrow={1}
-                  minWidth={0}
-                  maxHeight={2}
-                  wrapMode="word"
-                >
+              <box flexDirection="row" flexWrap="wrap" justifyContent="flex-end" columnGap={1}>
+                <text fg={context.theme.text.base} flexGrow={1} maxHeight={2} wrapMode="word">
+                  <span style={{ fg: context.theme.text.muted }}>{row().marker} </span>
                   {row().name}
                 </text>
-                <text fg={context.theme.text.muted} flexShrink={0} wrapMode="none">
-                  {row().expiry}
-                </text>
+                <Show when={row().detail}>
+                  {(detail) => <text fg={context.theme.text.muted}>{detail()}</text>}
+                </Show>
               </box>
             )}
           </Index>
