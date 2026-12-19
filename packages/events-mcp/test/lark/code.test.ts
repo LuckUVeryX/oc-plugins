@@ -18,7 +18,7 @@ test("Lark failure stops the watch without leaking content to stderr", async () 
     await h.publish({ eventId: "scope-event", payload: { text: "private message" } });
     await vi.waitFor(() => expect(h.channel).toHaveLength(1), { timeout: 3000 });
     expect(h.channel[0]?.content).toContain(
-      "code failed on scope-event: ToolFailure: Lark API 99991672: fake secret scope message",
+      "code failed on scope-event: ToolFailure: Error: Lark API 99991672: fake secret scope message",
     );
     const output = JSON.stringify(log.mock.calls);
     expect(output).toContain('"eventId":"scope-event"');

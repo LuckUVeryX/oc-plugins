@@ -14,7 +14,7 @@ const output = fileURLToPath(
 );
 const require = createRequire(import.meta.url);
 const sdkPackage = require("@larksuiteoapi/node-sdk/package.json");
-assert.equal(sdkPackage.version, "1.76.0", "Generator requires SDK 1.76.0");
+assert.equal(sdkPackage.version, "1.78.0", "Generator requires SDK 1.78.0");
 assert.equal(ts.version, "5.9.3", "Generator requires TypeScript 5.9.3");
 
 const allowed = [

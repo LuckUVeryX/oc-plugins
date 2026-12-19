@@ -1,6 +1,6 @@
 {
   "sdk": "@larksuiteoapi/node-sdk",
-  "sdkVersion": "1.76.0",
+  "sdkVersion": "1.78.0",
   "source": "EventHandles direct callback first argument",
   "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "events": [
