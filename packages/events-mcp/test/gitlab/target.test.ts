@@ -1,8 +1,9 @@
-import { expect, test, vi } from "vitest";
 import { Effect, Redacted, Schema, Stream } from "effect";
-import { GitlabSocket } from "../../src/gitlab/socket.ts";
-import { GitlabClient } from "../../src/gitlab/client.ts";
+import { expect, test, vi } from "vitest";
+
 import { GitlabAuth } from "../../src/gitlab/auth.ts";
+import { GitlabClient } from "../../src/gitlab/client.ts";
+import { GitlabSocket } from "../../src/gitlab/socket.ts";
 import { Gitlab } from "../../src/gitlab/source.ts";
 import type { GitlabIdentity } from "../../src/gitlab/token.ts";
 import { Health, Rejected, Unavailable, type SourceError } from "../../src/source/contract.ts";

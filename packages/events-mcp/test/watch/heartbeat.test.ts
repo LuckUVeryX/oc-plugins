@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+
 import { connect } from "../support.ts";
 
 // OpenCode ends a stream after three granted heartbeats pass without a notification.

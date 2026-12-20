@@ -1,5 +1,7 @@
 import { expect, it } from "bun:test";
+
 import { Model } from "@opencode/plugin/effect";
+
 import { makeFallbacks } from "../src/index.ts";
 
 const primary = Model.Ref.parse("a/b");

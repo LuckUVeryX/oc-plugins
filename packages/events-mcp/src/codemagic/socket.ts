@@ -10,6 +10,7 @@ import {
   type Stream,
 } from "effect";
 import { io } from "socket.io-client";
+
 import { Health, Rejected, type SourceError } from "../source/contract.ts";
 import { makeSubscription } from "../source/subscription.ts";
 

@@ -1,5 +1,6 @@
 import { Client, Domain } from "@larksuiteoapi/node-sdk";
 import { Config, Context, Effect, Layer, Redacted, Schema } from "effect";
+
 import { Secret } from "../source/contract.ts";
 import type { GetInput } from "../source/tool.ts";
 import type { LarkRequester } from "./get.ts";

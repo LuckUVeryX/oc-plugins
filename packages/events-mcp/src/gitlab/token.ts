@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+
 import { Config, Effect, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+
 import { Rejected, Secret, Unavailable } from "../source/contract.ts";
 
 export interface GitlabIdentity {

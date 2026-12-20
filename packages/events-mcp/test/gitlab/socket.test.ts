@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
-import { vi } from "vitest";
 import { Effect, Fiber, Queue, Schedule, Schema, Stream } from "effect";
+import { vi } from "vitest";
+
 import { GitlabSocket, type Json, makeGitlabSocket } from "../../src/gitlab/socket.ts";
 import type { Health } from "../../src/source/contract.ts";
 

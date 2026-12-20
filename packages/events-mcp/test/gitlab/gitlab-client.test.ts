@@ -1,6 +1,7 @@
-import { expect, test } from "vitest";
 import { Effect, Redacted } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import { expect, test } from "vitest";
+
 import { makeGetTool, makeGitlabClient } from "../../src/gitlab/client.ts";
 import type { GitlabIdentity } from "../../src/gitlab/token.ts";
 import { SourceName } from "../../src/source/contract.ts";

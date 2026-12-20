@@ -1,9 +1,11 @@
 import { connect } from "node:net";
+
 import { Effect, Queue, Schema, type Scope } from "effect";
 // Bun resolves "ws" to its built-in module, so no dependency is needed.
 import WebSocket from "ws";
-import { WakeFailed } from "./harness.ts";
+
 import { version } from "../version.ts";
+import { WakeFailed } from "./harness.ts";
 
 const TIMEOUT = "10 seconds";
 

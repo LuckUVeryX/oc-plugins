@@ -2,15 +2,16 @@
 // server wakes the session itself. Delete this file once they support MCP events.
 import { fromJsonSchema, type McpServer } from "@modelcontextprotocol/server";
 import { Cause, Clock, Deferred, Effect, Fiber, Latch, Schema, type Scope } from "effect";
+
+import { makeRunCode, makeWatchState } from "../code/code.ts";
+import type { Decide } from "../decision/decision-model.ts";
+import { type Send, type Tools, WakeFailed } from "../harness/harness.ts";
+import { bytes, MAX_CODE_BYTES } from "../limits.ts";
+import type { Source } from "../source/contract.ts";
+import type { Notification } from "../watch/watch.ts";
 import { decode, inputDocument, Invalid, Unwatch, watchInput } from "./arguments.ts";
 import { text, toolResult } from "./result.ts";
 import type { Arm } from "./server.ts";
-import type { Source } from "../source/contract.ts";
-import type { Decide } from "../decision/decision-model.ts";
-import { makeRunCode, makeWatchState } from "../code/code.ts";
-import { bytes, MAX_CODE_BYTES } from "../limits.ts";
-import type { Notification } from "../watch/watch.ts";
-import { type Send, type Tools, WakeFailed } from "../harness/harness.ts";
 
 export interface Watch {
   readonly view: {

@@ -6,18 +6,19 @@ import {
   McpServer,
 } from "@modelcontextprotocol/server";
 import { ConfigProvider, Context, Effect, Logger, Schema, Scope } from "effect";
+
+import { decideTool } from "../code/code.ts";
+import { DecisionModel, type Decide } from "../decision/decision-model.ts";
+import { get, type Name as HarnessName } from "../harness/catalog.ts";
+import type { Harness } from "../harness/harness.ts";
+import type { EventType, SourceError, Tool } from "../source/contract.ts";
+import { Registry } from "../source/registry.ts";
+import { version } from "../version.ts";
+import { Feeds } from "../watch/feeds.ts";
+import { HEARTBEAT_MS, runWatch, type Notification, type Delivery } from "../watch/watch.ts";
 import { decodeTarget, Invalid, targetSchemaDocument } from "./arguments.ts";
 import { toolResult } from "./result.ts";
 import { registerTools, type Watch } from "./tools.ts";
-import { Registry } from "../source/registry.ts";
-import { DecisionModel, type Decide } from "../decision/decision-model.ts";
-import type { EventType, SourceError, Tool } from "../source/contract.ts";
-import { decideTool } from "../code/code.ts";
-import { Feeds } from "../watch/feeds.ts";
-import { HEARTBEAT_MS, runWatch, type Notification, type Delivery } from "../watch/watch.ts";
-import type { Harness } from "../harness/harness.ts";
-import { get, type Name as HarnessName } from "../harness/catalog.ts";
-import { version } from "../version.ts";
 
 const DEFAULT_WATCH_SECONDS = 3600;
 const DEFAULT_STEP_TIMEOUT_SECONDS = 120;

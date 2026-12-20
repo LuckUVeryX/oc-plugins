@@ -1,8 +1,10 @@
 import { Socket } from "node:net";
+
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
 import { Effect } from "effect";
 import { expect } from "vitest";
+
 import { encodeReply, readReply } from "../../src/hub/protocol.ts";
 
 const reply = { status: "accepted", version: "1.2.3" } as const;

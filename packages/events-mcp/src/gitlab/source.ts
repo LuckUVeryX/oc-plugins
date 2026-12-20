@@ -1,4 +1,5 @@
 import { Effect, Option, Schema } from "effect";
+
 import {
   type EventType,
   type Event,
@@ -7,14 +8,14 @@ import {
   SourceName,
   Rejected,
 } from "../source/contract.ts";
-import generated from "./events.json";
-import { GitlabSocket, type ChannelIdentifier } from "./socket.ts";
-import { type GitlabEvent, decodeGitlabCatalog } from "./catalog.ts";
-import { GitlabClient, makeGetTool } from "./client.ts";
 import { GitlabAuth } from "./auth.ts";
-import { makeNotesEvent } from "./notes.ts";
-import { targetFor, type TargetSupport } from "./target.ts";
+import { type GitlabEvent, decodeGitlabCatalog } from "./catalog.ts";
 import { subscribeToChannel } from "./channel.ts";
+import { GitlabClient, makeGetTool } from "./client.ts";
+import generated from "./events.json";
+import { makeNotesEvent } from "./notes.ts";
+import { GitlabSocket, type ChannelIdentifier } from "./socket.ts";
+import { targetFor, type TargetSupport } from "./target.ts";
 
 const catalog = decodeGitlabCatalog(generated);
 

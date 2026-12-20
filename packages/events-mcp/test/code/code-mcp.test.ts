@@ -1,5 +1,6 @@
 import { Cause, Effect, Exit } from "effect";
 import { expect, onTestFinished, test, vi } from "vitest";
+
 import { connect } from "../support.ts";
 
 const observed = vi.hoisted(() => ({

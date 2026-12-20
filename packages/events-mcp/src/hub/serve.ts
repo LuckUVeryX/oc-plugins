@@ -1,3 +1,7 @@
+import { rmSync } from "node:fs";
+import net from "node:net";
+import { PassThrough } from "node:stream";
+
 import { BunRuntime } from "@effect/platform-bun";
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
 import { Flock } from "@opencode/util/flock";
@@ -18,26 +22,24 @@ import {
   Scope,
 } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { rmSync } from "node:fs";
-import net from "node:net";
-import { PassThrough } from "node:stream";
+
 import { CodemagicClient } from "../codemagic/client.ts";
-import { Codemagic } from "../codemagic/source.ts";
 import { CodemagicSocket } from "../codemagic/socket.ts";
+import { Codemagic } from "../codemagic/source.ts";
 import { DecisionModel } from "../decision/decision-model.ts";
-import { Feeds } from "../watch/feeds.ts";
-import { Registry } from "../source/registry.ts";
-import type { Source } from "../source/contract.ts";
-import { Server } from "../server/server.ts";
-import type { Watch } from "../server/tools.ts";
 import { GitlabAuth } from "../gitlab/auth.ts";
 import { GitlabClient } from "../gitlab/client.ts";
-import { Gitlab } from "../gitlab/source.ts";
 import { GitlabSocket } from "../gitlab/socket.ts";
+import { Gitlab } from "../gitlab/source.ts";
 import { LarkAuth } from "../lark/auth.ts";
-import { Lark } from "../lark/source.ts";
 import { LarkSocket } from "../lark/socket.ts";
+import { Lark } from "../lark/source.ts";
+import { Server } from "../server/server.ts";
+import type { Watch } from "../server/tools.ts";
+import type { Source } from "../source/contract.ts";
+import { Registry } from "../source/registry.ts";
 import { version } from "../version.ts";
+import { Feeds } from "../watch/feeds.ts";
 import { directories, ensureDirectory, lockPath, socketPath } from "./paths.ts";
 import { encodeReply, type Hello, readHello, type Reply } from "./protocol.ts";
 

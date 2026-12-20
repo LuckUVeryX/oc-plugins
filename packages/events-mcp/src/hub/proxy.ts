@@ -1,8 +1,10 @@
-import { Cause, Effect, Schedule } from "effect";
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import net from "node:net";
 import { PassThrough } from "node:stream";
+
+import { Cause, Effect, Schedule } from "effect";
+
 import type { Name } from "../harness/catalog.ts";
 import { version } from "../version.ts";
 import { directories, ensureDirectory, logPath, socketPath } from "./paths.ts";

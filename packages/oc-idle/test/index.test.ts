@@ -5,6 +5,7 @@ import type { SessionInbox } from "@opencode/schema/session-inbox";
 import { Clock, Deferred, Effect, Logger, Queue, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { mockDeep } from "vitest-mock-extended";
+
 import plugin from "../src/index.ts";
 
 type Event = Stream.Success<ReturnType<Plugin.Context["event"]["subscribe"]>>;

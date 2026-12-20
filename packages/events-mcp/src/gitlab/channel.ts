@@ -1,4 +1,5 @@
 import { Effect, type Option, Result, type Schema, type Scope, Stream } from "effect";
+
 import type { Event, SourceError, Feed } from "../source/contract.ts";
 import { GitlabSocket, type ChannelIdentifier } from "./socket.ts";
 

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+
 import { Schema } from "effect";
 
 const Manifest = Schema.Struct({ version: Schema.String });

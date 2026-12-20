@@ -1,4 +1,5 @@
 import { Deferred, Effect, FiberSet, PubSub, Stream, SubscriptionRef } from "effect";
+
 import type { Health, SourceError } from "./contract.ts";
 
 export const makeSubscription = (initial: Health) =>

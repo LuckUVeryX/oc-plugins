@@ -1,12 +1,14 @@
-import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
-import { Schema } from "effect";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { Schema } from "effect";
 import { expect, test } from "vitest";
+
+import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
 
 const main = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 

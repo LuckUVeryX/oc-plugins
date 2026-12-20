@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
 import { Config, Effect, Option } from "effect";
 
 const userId = () => {

@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+
 import { connect } from "../support.ts";
 
 // The cap counts { id, timestamp, data } with data as the code returned it.

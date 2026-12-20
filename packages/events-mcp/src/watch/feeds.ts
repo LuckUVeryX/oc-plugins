@@ -1,4 +1,5 @@
 import { Cache, Context, Effect, Layer, RcMap, Ref, Schema, type Scope, Stream } from "effect";
+
 import type { EventType, Event, SourceError, Feed } from "../source/contract.ts";
 
 export interface FeedKey {

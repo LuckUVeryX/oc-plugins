@@ -1,7 +1,8 @@
-import { expect, test } from "vitest";
 import { Effect, Fiber, Layer, Option, Queue, Stream, SubscriptionRef } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
+import { expect, test } from "vitest";
+
 import { CodemagicClient, makeClient } from "../../src/codemagic/client.ts";
 import { CodemagicSocket, type StatusChange } from "../../src/codemagic/socket.ts";
 import { Codemagic } from "../../src/codemagic/source.ts";
