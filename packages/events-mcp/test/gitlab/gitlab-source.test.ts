@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Effect, Redacted, type Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
+
 import { GitlabAuth } from "../../src/gitlab/auth.ts";
 import { GitlabClient } from "../../src/gitlab/client.ts";
 import { GitlabSocket } from "../../src/gitlab/socket.ts";

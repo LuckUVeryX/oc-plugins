@@ -12,8 +12,10 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect";
-import { Registry } from "../src/source/registry.ts";
+
 import { DecisionModel } from "../src/decision/decision-model.ts";
+import type { Name as HarnessName } from "../src/harness/catalog.ts";
+import { makeGetTool, type LarkRequester } from "../src/lark/get.ts";
 import { Server } from "../src/server/server.ts";
 import {
   Health,
@@ -23,9 +25,8 @@ import {
   type Source,
   type SourceError,
 } from "../src/source/contract.ts";
+import { Registry } from "../src/source/registry.ts";
 import { Feeds } from "../src/watch/feeds.ts";
-import { makeGetTool, type LarkRequester } from "../src/lark/get.ts";
-import type { Name as HarnessName } from "../src/harness/catalog.ts";
 
 const lark = SourceName.make("lark");
 const other = SourceName.make("other");

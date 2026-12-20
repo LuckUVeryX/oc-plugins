@@ -2,7 +2,9 @@ import { strict as assert } from "node:assert";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import { Schema } from "effect";
+
 import { decodeGitlabCatalog } from "../../packages/events-mcp/src/gitlab/catalog.ts";
 
 const host = process.env["GITLAB_HOST"]?.trim() || "gitlab.com";

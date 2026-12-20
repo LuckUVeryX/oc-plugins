@@ -1,6 +1,7 @@
 import { ConfigProvider, Context, Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { expect, test } from "vitest";
+
 import { GitlabAuth } from "../../src/gitlab/auth.ts";
 
 test("the auth layer retries a failed token check and caches the success", async () => {

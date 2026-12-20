@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+
 import { connect } from "../support.ts";
 
 test("keeps per-watch state between events and rejects state over 64 KB", async () => {

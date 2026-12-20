@@ -1,9 +1,10 @@
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect";
 import { expect, test, vi } from "vitest";
+
 import { LarkAuth } from "../../src/lark/auth.ts";
+import type { LarkRequester } from "../../src/lark/get.ts";
 import { LarkSocket } from "../../src/lark/socket.ts";
 import { Lark } from "../../src/lark/source.ts";
-import type { LarkRequester } from "../../src/lark/get.ts";
 import type { Source } from "../../src/source/contract.ts";
 import { connect } from "../support.ts";
 

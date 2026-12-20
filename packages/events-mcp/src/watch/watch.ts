@@ -1,6 +1,7 @@
 import { Cause, DateTime, Effect, Latch, Schema, Stream } from "effect";
-import { Health, type EventType, type Event, type SourceError } from "../source/contract.ts";
+
 import { Failed, type RunCode } from "../code/code.ts";
+import { Health, type EventType, type Event, type SourceError } from "../source/contract.ts";
 import { Feeds } from "./feeds.ts";
 
 // OpenCode ends an event stream after three of these pass without a notification.

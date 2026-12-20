@@ -2,6 +2,7 @@ import { Generate } from "@opencode/schema/generate";
 import { Effect, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { expect, test, vi } from "vitest";
+
 import { makeDecisions, type DecideInput } from "../../src/decision/decision-model.ts";
 import { connect } from "../support.ts";
 

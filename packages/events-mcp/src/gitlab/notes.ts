@@ -1,10 +1,11 @@
 import { Effect, Option, Schema, Stream } from "effect";
+
 import { bytes, MAX_EVENT_BYTES } from "../limits.ts";
 import { type EventType, type Event, Rejected, Unavailable } from "../source/contract.ts";
-import { GitlabSocket, type ChannelIdentifier } from "./socket.ts";
-import { type GitlabClient } from "./client.ts";
-import { NoteableType, type TargetSupport } from "./target.ts";
 import { subscribeToChannel } from "./channel.ts";
+import { type GitlabClient } from "./client.ts";
+import { GitlabSocket, type ChannelIdentifier } from "./socket.ts";
+import { NoteableType, type TargetSupport } from "./target.ts";
 
 const NotesParams = Schema.Struct({
   projectId: Schema.Int,

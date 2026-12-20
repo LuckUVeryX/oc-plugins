@@ -1,8 +1,9 @@
-import { expect, onTestFinished, test, vi } from "vitest";
 import { Effect, Queue, Redacted, type Schema, Stream } from "effect";
-import { GitlabSocket } from "../../src/gitlab/socket.ts";
-import { GitlabClient } from "../../src/gitlab/client.ts";
+import { expect, onTestFinished, test, vi } from "vitest";
+
 import { GitlabAuth } from "../../src/gitlab/auth.ts";
+import { GitlabClient } from "../../src/gitlab/client.ts";
+import { GitlabSocket } from "../../src/gitlab/socket.ts";
 import { Gitlab } from "../../src/gitlab/source.ts";
 import { Health } from "../../src/source/contract.ts";
 import type { GetInput } from "../../src/source/tool.ts";

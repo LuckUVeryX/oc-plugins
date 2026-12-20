@@ -1,6 +1,6 @@
-import type { Harness } from "./harness.ts";
 import { harness as claude } from "./claude.ts";
 import { harness as codex } from "./codex.ts";
+import type { Harness } from "./harness.ts";
 import { harness as opencode } from "./opencode.ts";
 
 export const harnesses = { opencode, claude, codex } satisfies Record<string, Harness>;

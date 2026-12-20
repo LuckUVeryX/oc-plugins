@@ -15,6 +15,7 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect";
+
 import { Health, Rejected, type SourceError, Unavailable } from "../source/contract.ts";
 import { GitlabAuth } from "./auth.ts";
 

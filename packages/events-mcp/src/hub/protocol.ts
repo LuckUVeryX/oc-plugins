@@ -1,5 +1,7 @@
-import { Effect, Option, Schema } from "effect";
 import type net from "node:net";
+
+import { Effect, Option, Schema } from "effect";
+
 import { names } from "../harness/catalog.ts";
 
 export const Version = Schema.String.check(

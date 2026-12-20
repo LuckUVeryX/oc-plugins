@@ -1,8 +1,9 @@
 import { CodeMode, Tool } from "@opencode/codemode";
 import { Effect, Record, Ref, Schema } from "effect";
+
 import { type Decide, DecideInput } from "../decision/decision-model.ts";
-import { ToolError, type Source, type Tool as SourceTool } from "../source/contract.ts";
 import { bytes, MAX_CODE_BYTES, MAX_EVENT_BYTES } from "../limits.ts";
+import { ToolError, type Source, type Tool as SourceTool } from "../source/contract.ts";
 import { makeTool } from "../source/tool.ts";
 
 export class Failed extends Schema.TaggedError<Failed, { readonly brand: unique symbol }>()(

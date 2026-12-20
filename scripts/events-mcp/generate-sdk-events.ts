@@ -3,9 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript-sdk-schema";
-import { createGenerator } from "ts-json-schema-generator";
+
 import { JsonSchema } from "effect";
+import { createGenerator } from "ts-json-schema-generator";
+import ts from "typescript-sdk-schema";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const input = fileURLToPath(new URL("./sdk-event-handles.ts", import.meta.url));

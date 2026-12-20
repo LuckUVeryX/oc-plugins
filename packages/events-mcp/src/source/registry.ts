@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, type Scope } from "effect";
+
 import type { EventType, Source } from "./contract.ts";
 
 export interface Interface {

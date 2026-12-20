@@ -1,4 +1,5 @@
 import { Data, Effect, Schema } from "effect";
+
 import { type EventType, type SourceError, Rejected, Unavailable } from "../source/contract.ts";
 import type { GitlabClient } from "./client.ts";
 

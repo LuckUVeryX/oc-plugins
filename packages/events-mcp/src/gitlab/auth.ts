@@ -1,5 +1,6 @@
 import { Config, Context, Duration, Effect, Exit, Layer } from "effect";
 import { HttpClient } from "effect/http";
+
 import { type SourceError } from "../source/contract.ts";
 import { resolveToken, validate, type GitlabIdentity } from "./token.ts";
 

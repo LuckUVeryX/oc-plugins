@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+
 import { connect } from "../support.ts";
 
 test("Claude receives the watch result and no extra wake on unwatch", async () => {

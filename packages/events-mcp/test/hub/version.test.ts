@@ -1,5 +1,3 @@
-import type { Client } from "@modelcontextprotocol/client";
-import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   closeSync,
@@ -16,7 +14,11 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import type { Client } from "@modelcontextprotocol/client";
 import { expect, test } from "vitest";
+
+import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
 
 const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
 const nodeModules = fileURLToPath(new URL("../../../../node_modules", import.meta.url));

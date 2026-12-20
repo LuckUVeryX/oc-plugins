@@ -3,9 +3,11 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { ConfigProvider } from "effect";
-import { WebSocketServer, type WebSocket } from "ws";
 import { expect, test, vi } from "vitest";
+import { WebSocketServer, type WebSocket } from "ws";
+
 import { connect } from "../support.ts";
 
 interface Frame {

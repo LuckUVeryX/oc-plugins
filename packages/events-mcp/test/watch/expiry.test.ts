@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+
 import { connect } from "../support.ts";
 
 test("a watch stays open until its chosen expiry", async () => {

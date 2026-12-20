@@ -1,7 +1,8 @@
 import { Effect } from "effect";
 import { expect, test, vi } from "vitest";
-import { makeGetTool } from "../../src/lark/get.ts";
+
 import { makeRunCode, makeWatchState } from "../../src/code/code.ts";
+import { makeGetTool } from "../../src/lark/get.ts";
 import { SourceName } from "../../src/source/contract.ts";
 import { connect, unusedDecide } from "../support.ts";
 

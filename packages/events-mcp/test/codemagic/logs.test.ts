@@ -1,6 +1,7 @@
-import { expect, test } from "vitest";
 import { Effect } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import { expect, test } from "vitest";
+
 import { makeClient } from "../../src/codemagic/client.ts";
 import { makeLogsTool } from "../../src/codemagic/tools.ts";
 

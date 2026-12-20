@@ -1,5 +1,6 @@
-import { expect, test } from "vitest";
 import { Effect, Stream } from "effect";
+import { expect, test } from "vitest";
+
 import { makeSocket } from "../../src/codemagic/socket.ts";
 
 const startServer = (

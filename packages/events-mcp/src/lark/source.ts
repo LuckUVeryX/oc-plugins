@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect";
+
 import { type EventType, type Source, SourceName } from "../source/contract.ts";
 import { LarkAuth } from "./auth.ts";
-import { LarkSocket } from "./socket.ts";
 import generated from "./events.json";
 import { makeGetTool } from "./get.ts";
+import { LarkSocket } from "./socket.ts";
 
 const GeneratedEvents = Schema.Struct({
   events: Schema.Array(
