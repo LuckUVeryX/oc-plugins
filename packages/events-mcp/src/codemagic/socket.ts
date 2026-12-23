@@ -1,36 +1,39 @@
-import {
-  Context,
-  Effect,
-  Layer,
-  Option,
-  PubSub,
-  RcRef,
-  Schema,
-  type Scope,
-  type Stream,
-} from "effect";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as RcRef from "effect/RcRef";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import type * as Stream from "effect/Stream";
 import { io } from "socket.io-client";
 
-import { Health, Rejected, type SourceError } from "../source/contract.ts";
-import { makeSubscription } from "../source/subscription.ts";
+import { Health, Rejected } from "../source/contract.ts";
+import type { SourceError } from "../source/contract.ts";
+import * as Subscription from "../source/subscription.ts";
 
-// Most updates patch a step and carry no status.
-const BuildUpdate = Schema.Struct({
-  buildId: Schema.String,
-  context: Schema.Struct({ appId: Schema.String }),
-  payload: Schema.Struct({ status: Schema.optionalKey(Schema.String) }),
+export const Id = Schema.String.check(Schema.isPattern(/^[\da-zA-Z_-]+$/u));
+
+const Change = Schema.Struct({
+  buildId: Id,
+  appId: Id,
+  status: Schema.NonEmptyString,
 });
-const decodeUpdate = Schema.decodeUnknownOption(BuildUpdate);
 
-export interface StatusChange {
-  readonly buildId: string;
-  readonly appId: string;
-  readonly status: string;
-}
+export type StatusChange = typeof Change.Type;
+
+const BuildUpdate = Schema.Struct({
+  buildId: Id,
+  context: Schema.Struct({ appId: Id }),
+  payload: Schema.Struct({ status: Schema.optionalKey(Change.fields.status) }),
+});
+
+const decodeUpdate = Schema.decodeUnknownOption(BuildUpdate);
 
 export interface Session {
   readonly updates: Stream.Stream<StatusChange, SourceError>;
-  /** Emits Live once per connection. */
+
   readonly health: Stream.Stream<Health>;
 }
 
@@ -38,9 +41,11 @@ export interface Interface {
   readonly subscribe: Effect.Effect<Session, SourceError, Scope.Scope>;
 }
 
-export class Service extends Context.Service<Service, Interface>()("@events-mcp/CodemagicSocket") {}
+export class Service extends Context.Service<Service, Interface>()(
+  "@luckuveryx/events-mcp/codemagic/socket/Service",
+) {}
 
-const rejected = new Rejected({
+const rejected = Rejected.make({
   message: "Codemagic refused the connection. Check CODEMAGIC_TOKEN, then arm a new watch.",
 });
 
@@ -48,13 +53,14 @@ export const makeSocket = (options: {
   readonly url: string;
   readonly token: string;
 }): Effect.Effect<Interface, never, Scope.Scope> =>
-  Effect.gen(function* () {
+  Effect.gen(function* openSocket() {
     const connection = yield* RcRef.make({
-      acquire: Effect.gen(function* () {
-        const { run, setHealth, ready, settle, fail, subscribe } = yield* makeSubscription(
-          Health.Degraded({ reason: "connecting" }),
-        );
+      acquire: Effect.gen(function* acquire() {
+        const { run, setHealth, ready, settle, fail, subscribe } =
+          yield* Subscription.makeSubscription(Health.Degraded({ reason: "connecting" }));
+
         const updates = yield* PubSub.unbounded<StatusChange>();
+
         const socket = yield* Effect.acquireRelease(
           Effect.sync(() =>
             io(options.url, {
@@ -63,47 +69,62 @@ export const makeSocket = (options: {
               extraHeaders: { "x-auth-token": options.token },
             }),
           ),
-          (socket) => Effect.sync(() => socket.disconnect()),
+          (connectionSocket) => Effect.sync(() => connectionSocket.disconnect()),
         );
+
         socket.on("connect", () => {
           setHealth(Health.Live());
           settle();
         });
         socket.on("disconnect", (reason) => {
           setHealth(Health.Degraded({ reason: `Codemagic connection closed: ${reason}` }));
-          // socket.io-client reconnects on its own except after the server closes the connection.
-          if (reason === "io server disconnect")
+
+          if (reason === "io server disconnect") {
             run(
               Effect.delay(
                 Effect.sync(() => socket.connect()),
                 "1 second",
               ),
             );
+          }
         });
         socket.on("connect_error", (error) => {
           setHealth(Health.Degraded({ reason: `Codemagic connection failed: ${error.message}` }));
-          // An inactive socket was refused by the server and will not retry.
-          if (socket.active) return settle();
-          fail(rejected);
+
+          if (socket.active) {
+            settle();
+          } else {
+            fail(rejected);
+          }
         });
-        socket.on("BUILD_UPDATE", (message: unknown) => {
+        socket.on("BUILD_UPDATE", (message) => {
           const update = decodeUpdate(message);
+
           if (Option.isNone(update)) {
             run(Effect.logWarning("Ignoring a malformed Codemagic BUILD_UPDATE"));
+
             return;
           }
+
           const { buildId, context, payload } = update.value;
-          if (payload.status === undefined) return;
+
+          if (payload.status === undefined) {
+            return;
+          }
+
           PubSub.publishUnsafe(updates, { buildId, appId: context.appId, status: payload.status });
         });
         yield* ready;
+
         return { subscribe, updates };
       }),
     });
+
     return {
-      subscribe: Effect.gen(function* () {
+      subscribe: Effect.gen(function* subscribeToUpdates() {
         const { subscribe, updates } = yield* RcRef.get(connection);
         const { events, health } = yield* subscribe(updates);
+
         return { updates: events, health };
       }),
     };
@@ -115,4 +136,4 @@ export const layer = (token: string) =>
     makeSocket({ url: "wss://ws2.codemagic.io", token }).pipe(Effect.map(Service.of)),
   );
 
-export * as CodemagicSocket from "./socket.ts";
+export const CodemagicSocket = { Service, layer };

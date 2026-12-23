@@ -1,22 +1,34 @@
-import { expect, test, vi } from "vitest";
+import { expect, it, vi } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
-import { connect } from "../support.ts";
+import { scopedConnection } from "../support.ts";
 
-// The cap counts { id, timestamp, data } with data as the code returned it.
-const timestamp = new Date().toISOString();
-const overhead = Buffer.byteLength(JSON.stringify({ id: "size", timestamp, data: "" }));
+it.live("stops a watch whose wake exceeds the cap", () =>
+  Effect.gen(function* eventSize() {
+    const h = yield* scopedConnection({ harness: "claude" });
 
-test("stops a watch whose wake exceeds the cap", async () => {
-  const h = await connect({ harness: "claude" });
-  try {
-    await h.watch("fits", `return "x".repeat(${16_384 - overhead})`);
-    await h.watch("over", `return "x".repeat(${16_385 - overhead})`);
+    const timestamp = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
+    const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+    const empty = yield* encode({ id: "size", timestamp, data: "" });
+    const overhead = Buffer.byteLength(empty);
+    yield* h.watch("fits", `return "x".repeat(${16_384 - overhead})`);
+    yield* h.watch("over", `return "x".repeat(${16_385 - overhead})`);
     h.publish({ eventId: "size", occurredAt: timestamp, payload: {} });
-    await vi.waitFor(() => expect(h.channel).toHaveLength(2));
-    const of = (id: string) => h.channel.find((wake) => wake.meta?.["watch_id"] === id)?.content;
+    yield* Effect.promise(() =>
+      vi.waitFor(() => {
+        expect(h.channel).toHaveLength(2);
+      }),
+    );
+
+    const of = (id: string) =>
+      Arr.findFirst(h.channel, (wake) => wake.meta?.["watch_id"] === id).pipe(Option.getOrUndefined)
+        ?.content;
+
     expect(of("fits")).toHaveLength(16_384 - overhead);
     expect(of("over")).toContain("exceeds 16384 bytes");
-  } finally {
-    await h.close();
-  }
-});
+  }),
+);

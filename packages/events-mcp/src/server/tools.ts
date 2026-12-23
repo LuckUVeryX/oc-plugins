@@ -1,54 +1,65 @@
-// Claude Code and Codex have no MCP events, so they arm watches through tools and the
-// server wakes the session itself. Delete this file once they support MCP events.
-import { fromJsonSchema, type McpServer } from "@modelcontextprotocol/server";
-import { Cause, Clock, Deferred, Effect, Fiber, Latch, Schema, type Scope } from "effect";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { fromJsonSchema } from "@modelcontextprotocol/server";
+import { pipe } from "effect";
+import * as Array from "effect/Array";
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Latch from "effect/Latch";
+import type * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 
-import { makeRunCode, makeWatchState } from "../code/code.ts";
-import type { Decide } from "../decision/decision-model.ts";
-import { type Send, type Tools, WakeFailed } from "../harness/harness.ts";
-import { bytes, MAX_CODE_BYTES } from "../limits.ts";
-import type { Source } from "../source/contract.ts";
+import type { RunCode } from "../code/code.ts";
+import { WakeFailed } from "../harness/harness.ts";
+import type { Send, Tools } from "../harness/harness.ts";
 import type { Notification } from "../watch/watch.ts";
-import { decode, inputDocument, Invalid, Unwatch, watchInput } from "./arguments.ts";
-import { text, toolResult } from "./result.ts";
-import type { Arm } from "./server.ts";
+import { decode, decodeExpiry, inputDocument, Invalid, Unwatch, watchInput } from "./arguments.ts";
+import type { Code } from "./arguments.ts";
+import { render, text, toolResult } from "./result.ts";
+import type { Arm, Catalogue } from "./server.ts";
 
 export interface Watch {
   readonly view: {
     readonly event: string;
     readonly startedAt: string;
     readonly expiresAt: string;
-    readonly arguments: Record<string, unknown>;
+    readonly arguments: Schema.JsonObject;
     readonly params?: Schema.JsonObject;
   };
   readonly stop: Effect.Effect<void>;
 }
 
-const wakeText = (data: Schema.Json) => (typeof data === "string" ? data : JSON.stringify(data));
-
 export const registerTools = (options: {
   readonly server: McpServer;
   readonly harness: Tools;
-  /** Owns every watch this connection arms; closing it ends them. */
+
   readonly scope: Scope.Scope;
   readonly run: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
   readonly arm: Arm;
-  /** Every open watch in the hub, shared by all connections. */
+
   readonly watches: Map<string, Watch>;
-  readonly sources: ReadonlyArray<Source>;
-  readonly decide: Decide;
-  readonly catalogue: () => ReadonlyArray<unknown>;
-  readonly toolPaths: ReadonlyArray<string>;
+  readonly compile: (code: Code) => Effect.Effect<RunCode>;
+  readonly catalogue: Catalogue;
+  readonly toolPaths: readonly string[];
   readonly defaultExpiresInSeconds: number;
 }) => {
   const { server, harness, run, arm, watches } = options;
+
   const send: Send = (notification) =>
     Effect.tryPromise({
       try: () => server.server.notification(notification),
       catch: (cause) =>
-        new WakeFailed({ message: cause instanceof Error ? cause.message : String(cause) }),
+        WakeFailed.make({ cause, message: cause instanceof Error ? cause.message : String(cause) }),
     });
-  const ToolInput = watchInput(harness.watchParams.fields, options);
+
+  const ToolInput = watchInput({
+    session: harness.watchParams.fields,
+    toolPaths: options.toolPaths,
+    defaultExpiresInSeconds: options.defaultExpiresInSeconds,
+  });
+
   const decodeWatch = decode(ToolInput);
 
   server.registerTool(
@@ -58,23 +69,32 @@ export const registerTools = (options: {
         "List every open watch from every session with its event, arguments, and expiry, so you can reuse the arguments or find a watch by its id. A watch armed with target also lists the params the target resolved to. A watch that already ended is not listed.",
     },
     () =>
-      text({
-        watches: [...watches].map(([id, watch]) => ({ id, ...watch.view })),
-      }),
+      run(
+        text({
+          watches: pipe(
+            Array.fromIterable(watches),
+            Array.map(([id, watch]) => ({ id, ...watch.view })),
+          ),
+        }),
+      ),
   );
   server.registerTool(
     "unwatch",
     {
       description:
         "End a watch early and wait until it has closed. Returns { id, stopped }. stopped is false when no open watch has that id.",
-      inputSchema: fromJsonSchema<typeof Unwatch.Type>(inputDocument(Unwatch)),
+      inputSchema: Unwatch.pipe(inputDocument, fromJsonSchema<typeof Unwatch.Type>),
     },
     ({ id }) =>
       run(
-        Effect.gen(function* () {
+        Effect.gen(function* stopWatch() {
           const watch = watches.get(id);
-          if (watch) yield* watch.stop;
-          return text({ id, stopped: watch !== undefined });
+
+          if (watch !== undefined) {
+            yield* watch.stop;
+          }
+
+          return yield* text({ id, stopped: watch !== undefined });
         }),
       ),
   );
@@ -85,62 +105,65 @@ export const registerTools = (options: {
       description:
         "List the events you can watch, with each event's arguments and payload. Read it before you arm a watch.",
     },
-    () => text({ events: options.catalogue() }),
+    () => run(text({ events: options.catalogue })),
   );
   server.registerTool(
     "watch",
     {
       description:
         "Arm a watch and return once it is live. Each event the code does not drop reaches this session as the code's result, until the watch expires or you stop it. Read the event's payload from list_events before you write the code.",
-      inputSchema: fromJsonSchema<Record<string, unknown>>(inputDocument(ToolInput)),
+      inputSchema: ToolInput.pipe(inputDocument, fromJsonSchema<Schema.JsonObject>),
     },
     (input) =>
       run(
         toolResult(
-          Effect.gen(function* () {
+          Effect.gen(function* startWatch() {
             const {
               event: name,
               id,
-              expiresInSeconds = options.defaultExpiresInSeconds,
+              expiresInSeconds,
               target,
               code,
               ...session
             } = yield* decodeWatch(input);
-            if (harness.check !== undefined)
-              yield* harness
-                .check(session)
-                .pipe(Effect.mapError((error) => new Invalid({ message: error.message })));
-            if (bytes(code) > MAX_CODE_BYTES)
-              return yield* new Invalid({
-                message: `code exceeds ${MAX_CODE_BYTES} bytes; shorten it`,
-              });
+
+            const deliver = yield* harness
+              .bind(send, session)
+              .pipe(
+                Effect.mapError((error) =>
+                  Invalid.make({ reason: "Session", message: error.message }),
+                ),
+              );
+
             const armed = yield* arm(name, target);
-            const runCode = makeRunCode({
-              code,
-              sources: options.sources,
-              state: yield* makeWatchState,
-              decide: options.decide,
-            });
-            const startedAt = yield* Clock.currentTimeMillis;
-            const expiresAt = new Date(startedAt + expiresInSeconds * 1000).toJSON();
-            if (expiresAt === null)
-              return yield* new Invalid({ message: "expiresInSeconds is too large" });
-            const view: Watch["view"] = {
+
+            const runCode = yield* options.compile(code);
+            const startedAt = yield* DateTime.now;
+            const expiresAt = yield* decodeExpiry({ startedAt, seconds: expiresInSeconds });
+
+            const details = {
               event: armed.event,
-              startedAt: new Date(startedAt).toISOString(),
-              expiresAt,
+              startedAt: DateTime.formatIso(startedAt),
+              expiresAt: DateTime.formatIso(expiresAt),
               arguments: input,
-              ...(target === undefined ? {} : { params: armed.params }),
             };
+
+            const view: Watch["view"] =
+              target === undefined ? details : { ...details, params: armed.params };
+
             const stop = yield* Deferred.make<string>();
+
             const claim = Effect.acquireRelease(
               Effect.withFiber((fiber) => {
-                if (watches.has(id))
+                if (watches.has(id)) {
                   return Effect.fail(
-                    new Invalid({
+                    Invalid.make({
+                      reason: "DuplicateId",
                       message: "id is already open in this or another session; choose another id",
                     }),
                   );
+                }
+
                 watches.set(id, {
                   view,
                   stop: Deferred.succeed(stop, "Stopped").pipe(
@@ -148,42 +171,63 @@ export const registerTools = (options: {
                     Effect.asVoid,
                   ),
                 });
+
                 return Effect.void;
               }),
               () => Effect.sync(() => watches.delete(id)),
             );
+
             const until = Deferred.await(stop).pipe(
               Effect.timeoutOrElse({
                 duration: `${expiresInSeconds} seconds`,
                 orElse: () => Effect.succeed("Expired"),
               }),
             );
-            const wake = (
-              text: string,
-              onFailure: (error: { readonly message: string }) => Effect.Effect<void>,
-            ) =>
-              harness
-                .wake(send, { session, id, event: armed.event, text })
-                .pipe(Effect.catchTag("Harness.WakeFailed", onFailure));
+
+            const wake = (message: string) => deliver({ id, event: armed.event, text: message });
+
             const ready = yield* Latch.make();
+
             const notify = (notification: Notification) => {
               switch (notification.type) {
                 case "active":
-                case "error":
+                case "error": {
                   return ready.open;
-                case "heartbeat":
+                }
+
+                case "heartbeat": {
                   return Effect.void;
-                case "event":
-                  return wake(wakeText(notification.data), (error) =>
-                    Deferred.succeed(stop, `Wake failed: ${error.message}`).pipe(Effect.asVoid),
+                }
+
+                case "event": {
+                  return render(notification.data).pipe(
+                    Effect.flatMap(wake),
+                    Effect.catchTag(["Harness.WakeFailed", "SchemaError"], (failure) =>
+                      Deferred.succeed(stop, `Wake failed: ${failure.message}`).pipe(Effect.asVoid),
+                    ),
                   );
-                case "terminated":
-                  if (notification.reason === "Stopped") return Effect.void;
-                  return wake(`Watch ${id} ended: ${notification.reason}`, (error) =>
-                    Effect.logWarning(`Termination wake failed: ${error.message}`),
+                }
+
+                case "terminated": {
+                  if (notification.reason === "Stopped") {
+                    return Effect.void;
+                  }
+
+                  return wake(`Watch ${id} ended: ${notification.reason}`).pipe(
+                    Effect.catchTag("Harness.WakeFailed", (failure) =>
+                      Effect.logWarning(`Termination wake failed: ${failure.message}`),
+                    ),
                   );
+                }
+
+                default: {
+                  const _exhaustive: never = notification;
+
+                  return _exhaustive;
+                }
               }
             };
+
             const fiber = yield* claim.pipe(
               Effect.andThen(armed.run({ notify, until, runCode })),
               Effect.tapCause((cause) =>
@@ -196,14 +240,13 @@ export const registerTools = (options: {
               Effect.scoped,
               Effect.forkIn(options.scope),
             );
-            // The connection can close before the watch fiber even starts.
+
             const ended = yield* Effect.raceFirst(ready.await, Fiber.join(fiber));
-            const params = view.params;
-            return {
-              id,
-              ...(ended === undefined ? { expiresAt: view.expiresAt } : { ended }),
-              ...(params === undefined ? {} : { params }),
-            };
+            const { params } = view;
+
+            const result = ended === undefined ? { id, expiresAt: view.expiresAt } : { id, ended };
+
+            return params === undefined ? result : { ...result, params };
           }),
         ),
       ),

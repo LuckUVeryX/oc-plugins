@@ -1,9 +1,11 @@
-import { Effect, Schema } from "effect";
-import { expect, test } from "vitest";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
-import { SourceName, type Source } from "../../src/source/contract.ts";
+import { SourceName } from "../../src/source/contract.ts";
+import type { Source } from "../../src/source/contract.ts";
 import { makeTool } from "../../src/source/tool.ts";
-import { connect } from "../support.ts";
+import { scopedConnection } from "../support.ts";
 
 const Label = Schema.String.annotate({ identifier: "Label" });
 
@@ -19,13 +21,12 @@ const source: Source = {
   events: [],
 };
 
-test("a source tool whose input uses a named schema works over MCP", async () => {
-  const h = await connect({ sources: [source] });
-  try {
-    const result = await h.callRaw("demo_echo", { label: "hi" });
+it.effect("a source tool whose input uses a named schema works over MCP", () =>
+  Effect.gen(function* namedSchema() {
+    const h = yield* scopedConnection({ sources: [source] });
+
+    const result = yield* h.callRaw("demo_echo", { label: "hi" });
     expect(result.isError).toBeFalsy();
     expect(result.text).toContain("hi");
-  } finally {
-    await h.close();
-  }
-});
+  }),
+);

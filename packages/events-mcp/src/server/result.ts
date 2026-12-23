@@ -1,16 +1,27 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 
-export const text = (value: unknown) => ({
-  content: [
-    { type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) },
-  ],
+import type { Catalogue } from "./server.ts";
+
+type Output = Schema.Json | { readonly events: Catalogue };
+
+const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+export const render = (value: Output) =>
+  Predicate.isString(value) ? Effect.succeed(value) : encode(value);
+
+const content = (message: string) => ({
+  content: [{ type: "text" as const, text: message }],
 });
 
-/** Answers a tool call with the effect's value, or with its error message marked as an error. */
-export const toolResult = <A, E extends { readonly message: string }>(
+const failure = (error: { readonly message: string }) => ({
+  ...content(error.message),
+  isError: true,
+});
+
+export const toolResult = <A extends Output, E extends { readonly message: string }>(
   effect: Effect.Effect<A, E>,
-) =>
-  Effect.match(effect, {
-    onFailure: (error) => ({ ...text(error.message), isError: true }),
-    onSuccess: text,
-  });
+) => effect.pipe(Effect.flatMap(render), Effect.match({ onFailure: failure, onSuccess: content }));
+
+export const text = (value: Output) => Effect.succeed(value).pipe(toolResult);

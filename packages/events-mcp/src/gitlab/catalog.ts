@@ -1,14 +1,20 @@
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 
-/** The generated catalog's contract, decoded by both the generator and the source. */
-export const GitlabEvent = Schema.Struct({
+const GitlabEventSchema = Schema.Struct({
   name: Schema.NonEmptyString,
   description: Schema.NonEmptyString,
   query: Schema.NonEmptyString,
   payload: Schema.JsonObject,
 });
-export type GitlabEvent = typeof GitlabEvent.Type;
 
-const GitlabCatalog = Schema.Struct({ events: Schema.Array(GitlabEvent) });
+export { GitlabEventSchema as GitlabEvent };
 
-export const decodeGitlabCatalog = Schema.decodeUnknownSync(GitlabCatalog);
+export type GitlabEvent = typeof GitlabEventSchema.Type;
+
+const GitlabCatalog = Schema.Struct({ events: Schema.Array(GitlabEventSchema) });
+
+export const decodeGitlabCatalog = (input: Schema.Json): typeof GitlabCatalog.Type => {
+  Schema.asserts(GitlabCatalog, input);
+
+  return input;
+};

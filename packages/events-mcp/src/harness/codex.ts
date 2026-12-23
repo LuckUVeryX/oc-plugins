@@ -1,34 +1,34 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
 
-import { Config, Effect, Schema } from "effect";
+import * as Config from "effect/Config";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as String from "effect/String";
 
 import { AppServer } from "./codex-app-server.ts";
-import { instructions, listEventsInstructions, WakeFailed, type Tools } from "./harness.ts";
+import { instructions, listEventsInstructions, variants, WakeFailed } from "./harness.ts";
+import type { Tools, Wake } from "./harness.ts";
 
 const ThreadId = Schema.Struct({
-  threadId: Schema.String.annotate({
+  threadId: Schema.NonEmptyString.annotate({
     description:
       'This Codex thread\'s id. Read it with printf %s "$CODEX_THREAD_ID" in your shell and pass the exact value. A wake starts a turn in this thread.',
   }),
 });
 
-// Codex runs one app-server daemon per Codex home and serves it on this Unix socket.
-const socketPath = Effect.gen(function* () {
+const socketPath = Effect.gen(function* resolveSocketPath() {
   const home = yield* Config.String("CODEX_HOME").pipe(
-    Config.withDefault(join(homedir(), ".codex")),
+    Config.withDefault(`${homedir()}/.codex`),
     Effect.orDie,
   );
-  return join(home, "app-server-control", "app-server-control.sock");
+
+  const prefix = home === "" || String.endsWith("/")(home) ? home : `${home}/`;
+
+  return `${prefix}app-server-control/app-server-control.sock`;
 });
 
-const threadIdOf = (session: Record<string, Schema.Json>) =>
-  Schema.decodeUnknownEffect(ThreadId)(session).pipe(
-    Effect.mapError((error) => new WakeFailed({ message: error.message })),
-  );
-
-export const harness: Tools = {
-  _tag: "Tools",
+export const harness: Tools = variants.Tools({
   capabilities: {},
   instructions: instructions({
     arm: listEventsInstructions,
@@ -38,20 +38,20 @@ export const harness: Tools = {
     ],
   }),
   watchParams: ThreadId,
-  check: (session) =>
-    Effect.gen(function* () {
-      const { threadId } = yield* threadIdOf(session);
-      const path = yield* socketPath;
-      yield* AppServer.checkThread(path, threadId);
-    }),
-  wake: (_, { session, text, id }) =>
-    Effect.gen(function* () {
-      const { threadId } = yield* threadIdOf(session);
-      const path = yield* socketPath;
+  bind: Effect.fnUntraced(function* bind(_, session) {
+    const { threadId } = yield* Schema.decodeUnknownEffect(ThreadId)(session).pipe(
+      Effect.mapError((cause) => WakeFailed.make({ message: cause.message, cause })),
+    );
+
+    const path = yield* socketPath;
+    yield* AppServer.checkThread(path, threadId);
+
+    return Effect.fnUntraced(function* wake({ id, text }: Wake) {
       yield* AppServer.queue(path, {
         threadId,
         text,
-        clientUserMessageId: `${id}:${crypto.randomUUID()}`,
+        clientUserMessageId: `${id}:${yield* Effect.sync(() => SecureRandom.uuidV4Unsafe())}`,
       });
-    }),
-};
+    });
+  }),
+});

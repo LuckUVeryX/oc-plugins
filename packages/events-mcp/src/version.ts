@@ -1,9 +1,8 @@
-import { readFileSync } from "node:fs";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
-import { Schema } from "effect";
+import manifest from "../package.json" with { type: "json" };
 
 const Manifest = Schema.Struct({ version: Schema.String });
 
-export const version = Schema.decodeUnknownSync(Manifest)(
-  JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")),
-).version;
+export const { version } = Result.getOrThrow(Schema.decodeResult(Manifest)(manifest));

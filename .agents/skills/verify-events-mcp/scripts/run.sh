@@ -271,7 +271,7 @@ use() {
   load_run "${1:-}"
   # The target is not a credential, so it travels with the run. Credentials
   # stay in bin/env and are never printed: the launchers, target.ts, and
-  # mcp-client.mjs read them from there.
+  # mcp-client.ts read them from there.
   [ -f "$RUN/.target" ] && . "$RUN/.target"
   local host=${VERIFY_GITLAB_HOST:-gitlab.com}
   emit VERIFY_RUN_DIR "$RUN"

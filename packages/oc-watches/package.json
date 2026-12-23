@@ -17,6 +17,7 @@
     "@opencode/client": "2.6.4",
     "@opencode/plugin": "2.6.4",
     "@opencode/schema": "2.6.4",
+    "@opentui/core": "0.9.19",
     "effect": "4.1.0"
   },
   "engines": {

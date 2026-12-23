@@ -1,21 +1,26 @@
+import { it } from "@effect/vitest";
 import { Generate } from "@opencode/schema/generate";
-import { Effect, Schema } from "effect";
-import { FetchHttpClient, HttpClient } from "effect/http";
-import { expect, test, vi } from "vitest";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import { expect } from "vitest";
 
-import { makeDecisions, type DecideInput } from "../../src/decision/decision-model.ts";
-import { connect } from "../support.ts";
+import { DecideInput, Service, layerWith } from "../../src/decision/decision-model.ts";
+import { scopedConnection } from "../support.ts";
 
-const questions: DecideInput["questions"] = [
+const questions: (typeof DecideInput.Type)["questions"] = [
   { type: "predicate", name: "p", instructions: "test", criteria: { true: "yes" } },
   { type: "choice", name: "c", instructions: "test", choices: [{ value: true }] },
   { type: "score", name: "s", instructions: "test", levels: [{ label: "high" }] },
 ];
-const model = Schema.decodeSync(Generate.DecisionRequest.fields.model)({
+
+const testModel = Schema.decodeEffect(Generate.DecisionRequest.fields.model)({
   providerID: "fake",
   id: "test",
   variant: "v",
 });
+
 const answer = {
   answers: [
     { type: "error", name: "p", reason: "fixture" },
@@ -39,56 +44,79 @@ const answer = {
   native: { fixture: true },
 };
 
-test("decide sends its input and surfaces model failures through the code and the tool", async () => {
-  const bodies: unknown[] = [];
-  let fail = false;
-  const http = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      bodies.push(await request.json());
-      if (fail) return new Response("provider down", { status: 503 });
-      return Response.json({ data: answer });
-    },
-  });
-  try {
-    const client = Effect.runSync(Effect.provide(HttpClient.HttpClient, FetchHttpClient.layer));
-    const decide = makeDecisions(model, client, async () => ({
-      url: http.url.toString(),
-      auth: undefined,
-    }));
+it.live("decide sends its input and surfaces model failures through the code and the tool", () =>
+  Effect.gen(function* decisions() {
+    const model = yield* testModel;
+    const bodies: unknown[] = [];
+    let fail = false;
+
+    const http = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch(request) {
+            return request.json().then((body) => {
+              bodies.push(body);
+
+              if (fail) {
+                return new Response("provider down", { status: 503 });
+              }
+
+              return Response.json({ data: answer });
+            });
+          },
+        }),
+      ),
+      (server) => Effect.promise(() => server.stop(true)),
+    );
+
+    const services = yield* Layer.build(
+      layerWith({
+        model,
+        discover: () =>
+          Promise.resolve({
+            url: http.url.toString(),
+            auth: undefined,
+          }),
+      }),
+    );
+
+    const { decide } = Context.get(services, Service);
+
     const context = [{ type: "text" as const, text: "I am Pat." }];
-    const h = await connect({ decide, harness: "claude" });
-    try {
-      await h.watch(
-        "model",
-        `const result = await tools.events.decide(${JSON.stringify({ questions, input: context })}); return result.answers[1].name`,
-      );
-      h.publish({ eventId: "first", payload: {} });
-      await vi.waitFor(() => expect(h.channel[0]?.content).toBe("c"));
-      expect(bodies).toEqual([{ model, questions, input: context }]);
-      fail = true;
-      h.publish({ eventId: "model-event", payload: {} });
-      await vi.waitFor(() => expect(h.channel).toHaveLength(2));
-      expect(h.channel[1]?.content).toContain("code failed on model-event:");
-      expect(h.channel[1]?.content).toContain("provider down");
-    } finally {
-      await h.close();
-    }
+
+    const args = yield* Schema.encodeEffect(Schema.fromJsonString(DecideInput))({
+      questions,
+      input: context,
+    });
+
+    const h = yield* scopedConnection({ decide, harness: "claude" });
+    yield* h.watch(
+      "model",
+      `const result = await tools.events.decide(${args}); return result.answers[1].name`,
+    );
+    h.publish({ eventId: "first", payload: {} });
+    expect((yield* h.nextWake).content).toBe("c");
+    expect(bodies).toEqual([{ model, questions, input: context }]);
+    fail = true;
+    h.publish({ eventId: "model-event", payload: {} });
+    yield* h.nextWake;
+    expect(h.channel).toHaveLength(2);
+    expect(h.channel[1]?.content).toContain("code failed on model-event:");
+    expect(h.channel[1]?.content).toContain("provider down");
+
     fail = false;
-    const opencode = await connect({ decide });
-    try {
-      expect(await opencode.call("decide", { questions, input: context })).toMatchObject({
-        answers: answer.answers,
-      });
-      fail = true;
-      const failed = await opencode.callRaw("decide", { questions });
-      expect(failed.isError).toBe(true);
-      expect(failed.text).toContain("provider down");
-    } finally {
-      await opencode.close();
-    }
-  } finally {
-    http.stop(true);
-  }
-});
+    const opencode = yield* scopedConnection({ decide });
+
+    const response = yield* opencode.call("decide", { questions, input: context });
+
+    expect(response).toMatchObject({
+      answers: answer.answers,
+    });
+    fail = true;
+    const failed = yield* opencode.callRaw("decide", { questions });
+    expect(failed.isError).toBe(true);
+    expect(failed.text).toContain("provider down");
+  }),
+);

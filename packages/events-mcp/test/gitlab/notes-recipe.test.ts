@@ -1,42 +1,50 @@
-import { Effect, Queue, Redacted, type Schema, Stream } from "effect";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { vi } from "vitest";
 
-import { GitlabAuth } from "../../src/gitlab/auth.ts";
-import { GitlabClient } from "../../src/gitlab/client.ts";
-import { GitlabSocket } from "../../src/gitlab/socket.ts";
-import { Gitlab } from "../../src/gitlab/source.ts";
+import * as GitlabAuth from "../../src/gitlab/auth.ts";
+import * as GitlabClient from "../../src/gitlab/client.ts";
+import * as GitlabSocket from "../../src/gitlab/socket.ts";
+import * as Gitlab from "../../src/gitlab/source.ts";
 import { Health } from "../../src/source/contract.ts";
 import type { GetInput } from "../../src/source/tool.ts";
-import { connect } from "../support.ts";
+import { scopedConnection } from "../support.ts";
 
-const setup = async (read: (input: GetInput) => Schema.Json) => {
-  const queue = await Effect.runPromise(Queue.unbounded<Schema.Json>());
-  const source = await Effect.runPromise(
-    Gitlab.source.pipe(
-      Effect.provideService(GitlabAuth.Service, {
-        host: "gitlab.test",
-        identity: Effect.succeed({
-          token: Redacted.make("test-token"),
-          userId: 256,
-          username: "tester",
-        }),
+const decodeNote = Schema.decodeResult(Schema.fromJsonString(Schema.JsonObject));
+
+const setup = Effect.fnUntraced(function* setup(read: (input: GetInput) => Schema.Json) {
+  const queue = yield* Queue.unbounded<Schema.Json>();
+
+  const source = yield* Gitlab.source.pipe(
+    Effect.provideService(GitlabAuth.Service, {
+      host: "gitlab.test",
+      identity: Effect.succeed({
+        token: Redacted.make("test-token"),
+        userId: 256,
+        username: "tester",
       }),
-      Effect.provideService(GitlabClient.Service, {
-        get: (input) =>
-          Effect.succeed(
-            input.path === "/projects/group%2Fproject/merge_requests/32"
-              ? { id: 48090, project_id: 599 }
-              : read(input),
-          ),
-      }),
-      Effect.provideService(GitlabSocket.Service, {
-        subscribe: () => Effect.succeed(Stream.fromQueue(queue)),
-        health: Stream.succeed(Health.Live()),
-      }),
-    ),
+    }),
+    Effect.provideService(GitlabClient.Service, {
+      get: (input) =>
+        Effect.succeed(
+          input.path === "/projects/group%2Fproject/merge_requests/32"
+            ? { id: 48_090, project_id: 599 }
+            : read(input),
+        ),
+    }),
+    Effect.provideService(GitlabSocket.Service, {
+      subscribe: () => Effect.succeed(Stream.fromQueue(queue)),
+      health: Stream.succeed(Health.Live()),
+    }),
   );
-  const h = await connect({ sources: [source], harness: "claude" });
-  onTestFinished(() => h.close());
+
+  const h = yield* scopedConnection({ sources: [source], harness: "claude" });
+
   return {
     arm: (id: string) =>
       h.call("watch", {
@@ -45,50 +53,80 @@ const setup = async (read: (input: GetInput) => Schema.Json) => {
         target: "group/project!32",
         code: "return input.event.data.note",
       }),
-    update: () => Effect.runPromise(Queue.offer(queue, { event: "updated" })),
-    notes: (id: string) =>
-      h.channel
-        .filter((wake) => wake.meta?.watch_id === id)
-        .map((wake) => JSON.parse(wake.content)),
+    update: () => Queue.offer(queue, { event: "updated" }),
+    notes: (id: string) => {
+      const found: Schema.JsonObject[] = [];
+
+      for (const wake of h.channel) {
+        if (wake.meta?.["watch_id"] === id) {
+          found.push(Result.getOrThrow(decodeNote(wake.content)));
+        }
+      }
+
+      return found;
+    },
   };
-};
-
-test("reconciles backdated notes without replaying the baseline or page duplicates", async () => {
-  const pageOne = [{ id: 17 }, ...Array.from({ length: 99 }, (_, i) => ({ id: 12 - i }))];
-  const reads: GetInput[] = [];
-  const h = await setup((input) => {
-    reads.push(input);
-    if (reads.length === 1) return [{ id: 12 }, { id: 15 }];
-    return input.query?.page === 1 ? pageOne : [{ id: 17 }, { id: 16 }];
-  });
-  await h.arm("comments");
-  await vi.waitFor(() => expect(h.notes("comments")).toEqual([{ id: 16 }, { id: 17 }]));
-  expect(reads[0]).toEqual({
-    path: "/projects/599/merge_requests/32/notes",
-    query: { sort: "desc", order_by: "created_at", per_page: 100, page: 1 },
-  });
 });
 
-test("watches sharing a channel keep separate arming cursors", async () => {
-  const notes = [{ id: 1, system: false }];
-  let reads = 0;
-  const h = await setup(() => {
-    reads++;
-    return [...notes];
-  });
-  await h.arm("first");
-  await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
-  const system = { id: 2, system: true };
-  notes.unshift(system);
-  await h.update();
-  await vi.waitFor(() => expect(h.notes("first")).toEqual([system]));
-  await h.arm("second");
-  await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(5));
-  const comment = { id: 3, system: false };
-  notes.unshift(comment);
-  await h.update();
-  await vi.waitFor(() => {
-    expect(h.notes("first")).toEqual([system, comment]);
-    expect(h.notes("second")).toEqual([comment]);
-  });
-});
+const waitFor = (check: () => void) => Effect.promise(() => vi.waitFor(check));
+
+it.live("reconciles backdated notes without replaying the baseline or page duplicates", () =>
+  Effect.gen(function* reconcile() {
+    const pageOne = [{ id: 117 }, ...Array.from({ length: 99 }, (_, i) => ({ id: 112 - i }))];
+    const reads: GetInput[] = [];
+
+    const h = yield* setup((input) => {
+      reads.push(input);
+
+      if (reads.length === 1) {
+        return [{ id: 112 }, { id: 115 }];
+      }
+
+      return input.query?.["page"] === 1 ? pageOne : [{ id: 117 }, { id: 116 }];
+    });
+
+    yield* h.arm("comments");
+    yield* waitFor(() => {
+      expect(h.notes("comments")).toEqual([{ id: 116 }, { id: 117 }]);
+    });
+    expect(reads[0]).toEqual({
+      path: "/projects/599/merge_requests/32/notes",
+      query: { sort: "desc", order_by: "created_at", per_page: 100, page: 1 },
+    });
+  }),
+);
+
+it.live("watches sharing a channel keep separate arming cursors", () =>
+  Effect.gen(function* shared() {
+    const notes = [{ id: 1, system: false }];
+    let reads = 0;
+
+    const h = yield* setup(() => {
+      reads += 1;
+
+      return [...notes];
+    });
+
+    yield* h.arm("first");
+    yield* waitFor(() => {
+      expect(reads).toBeGreaterThanOrEqual(2);
+    });
+    const system = { id: 2, system: true };
+    notes.unshift(system);
+    yield* h.update();
+    yield* waitFor(() => {
+      expect(h.notes("first")).toEqual([system]);
+    });
+    yield* h.arm("second");
+    yield* waitFor(() => {
+      expect(reads).toBeGreaterThanOrEqual(5);
+    });
+    const comment = { id: 3, system: false };
+    notes.unshift(comment);
+    yield* h.update();
+    yield* waitFor(() => {
+      expect(h.notes("first")).toEqual([system, comment]);
+      expect(h.notes("second")).toEqual([comment]);
+    });
+  }),
+);
