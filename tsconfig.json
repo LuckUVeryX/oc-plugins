@@ -6,10 +6,5 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": [
-    "scripts/**/*.ts",
-    ".agents/skills/**/*.ts",
-    "scripts/**/*.mjs",
-    ".agents/skills/**/*.mjs"
-  ]
+  "include": ["scripts/**/*.ts", "scripts/**/*.mjs"]
 }
