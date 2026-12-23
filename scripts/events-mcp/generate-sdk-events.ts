@@ -19,11 +19,7 @@ import * as String from "effect/String";
 import { createGenerator } from "ts-json-schema-generator";
 import ts from "typescript-sdk-schema";
 
-const { forEach } = Effect;
-
-const here = fileURLToPath(new URL(".", import.meta.url));
-
-const input = fileURLToPath(new URL("sdk-event-handles.ts", import.meta.url));
+const input = `${import.meta.dir}/sdk-event-handles.ts`;
 
 const target = new URL("../../packages/events-mcp/src/lark/", import.meta.url);
 
@@ -110,38 +106,21 @@ const inspectSdk = () => {
     "Missing EventHandles interface declaration",
   );
 
-  const names = new Set<string>(allowed);
   const declarations = new Set<ts.Node>(owners);
 
-  const members = pipe(
-    eventType.getProperties(),
-    Array.filter(
-      (member) =>
-        names.has(member.name) &&
-        pipe(
-          member.getDeclarations() ?? [],
-          Array.some((node) => declarations.has(node.parent)),
-        ),
-    ),
-  );
-
-  const selected = Array.sort(
-    members,
-    Order.mapInput(Order.String, (member: ts.Symbol) => member.name),
-  );
-
-  assert.deepEqual(
-    pipe(
-      selected,
-      Array.map((member) => member.name),
-    ),
+  return pipe(
     allowed,
-    "SDK event handles do not match the allowlist",
-  );
+    Array.map((name) => {
+      const member = eventType.getProperty(name);
+      assert.ok(
+        member &&
+          pipe(
+            member.getDeclarations() ?? [],
+            Array.some((node) => declarations.has(node.parent)),
+          ),
+        `Missing direct SDK event handle: ${name}`,
+      );
 
-  const fields = pipe(
-    selected,
-    Array.map((member) => {
       const handler = checker.getNonNullableType(
         checker.getTypeOfSymbolAtLocation(member, declaration.value),
       );
@@ -154,11 +133,16 @@ const inspectSdk = () => {
       );
       const payload = checker.getTypeOfSymbolAtLocation(parameter, declaration.value);
 
-      return `"${member.name}": ${checker.typeToString(payload, undefined, ts.TypeFormatFlags.InTypeAlias)};`;
+      const description =
+        overrides[name] ?? clean(ts.displayPartsToString(member.getDocumentationComment(checker)));
+
+      return {
+        name,
+        description: description.length === 0 ? undefined : description,
+        field: `"${name}": ${checker.typeToString(payload, undefined, ts.TypeFormatFlags.InTypeAlias)};`,
+      };
     }),
   );
-
-  return { fields, selected, checker };
 };
 
 const isJsonArray = (value: Schema.Json): value is Schema.JsonArray => Array.isArray(value);
@@ -204,10 +188,15 @@ const main = Effect.gen(function* generateSdk() {
 
   assert.equal(sdkPackage.version, "1.78.0", "Generator requires SDK 1.78.0");
   assert.equal(ts.version, "5.9.3", "Generator requires TypeScript 5.9.3");
-  const { fields, selected, checker } = inspectSdk();
+  const selected = inspectSdk();
+
+  const fields = pipe(
+    selected,
+    Array.map((event) => event.field),
+  );
 
   const directory = yield* fs.makeTempDirectoryScoped({
-    directory: here,
+    directory: import.meta.dir,
     prefix: ".sdk-generation-",
   });
 
@@ -219,7 +208,7 @@ const main = Effect.gen(function* generateSdk() {
 
   const generator = createGenerator({
     path,
-    tsconfig: `${here}tsconfig.sdk-generation.json`,
+    tsconfig: `${import.meta.dir}/tsconfig.sdk-generation.json`,
     type: "SdkEventPayloads",
     additionalProperties: true,
     topRef: false,
@@ -231,33 +220,22 @@ const main = Effect.gen(function* generateSdk() {
   assert.ok(properties, "Missing generated payload schemas");
   assert.deepEqual(Array.sort(Record.keys(properties), Order.String), allowed);
 
-  const events = yield* forEach(
-    selected,
-    Effect.fn("Sdk.generateEvent")(function* generateEvent(member: ts.Symbol) {
-      const payload = properties[member.name];
-      assert.ok(Predicate.isObject(payload), `Missing payload schema for ${member.name}`);
+  const events = [];
 
-      const draft07 = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(
-        root.definitions === undefined
-          ? { ...payload }
-          : { ...payload, definitions: root.definitions },
-      );
+  for (const { name, description } of selected) {
+    const payload: unknown = properties[name];
+    assert.ok(Predicate.isObject(payload), `Missing payload schema for ${name}`);
 
-      rejectImpossible(draft07, member.name);
-      const document = JsonSchema.fromSchemaDraft07(draft07);
+    const draft07 = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(
+      root.definitions === undefined
+        ? { ...payload }
+        : { ...payload, definitions: root.definitions },
+    );
 
-      const description = Option.getOrElse(Record.get(overrides, member.name), () =>
-        clean(ts.displayPartsToString(member.getDocumentationComment(checker))),
-      );
+    rejectImpossible(draft07, name);
 
-      return {
-        name: member.name,
-        description: description.length === 0 ? undefined : description,
-        payloadSchema: document.schema,
-      };
-    }),
-    { concurrency: 1 },
-  );
+    events.push({ name, description, payloadSchema: JsonSchema.fromSchemaDraft07(draft07).schema });
+  }
 
   const text = `${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }))({
     sdk: "@larksuiteoapi/node-sdk",
