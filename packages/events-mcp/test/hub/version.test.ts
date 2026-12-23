@@ -1,198 +1,186 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import {
-  closeSync,
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
 import net from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { Client } from "@modelcontextprotocol/client";
-import { expect, test } from "vitest";
+import { expect, it } from "@effect/vitest";
+import { $ } from "bun";
+import * as Effect from "effect/Effect";
+import * as Str from "effect/String";
 
-import { environment, session, socketExists, toolNames, waitFor } from "./support.ts";
+import {
+  closed,
+  timedMain,
+  directory,
+  stop,
+  encode,
+  environment,
+  listening,
+  session,
+  socketExists,
+  socketPath,
+  toolNames,
+  waitFor,
+} from "./support.ts";
 
 const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
+
 const nodeModules = fileURLToPath(new URL("../../../../node_modules", import.meta.url));
 
-const listening = (root: string) => {
-  const log = readFileSync(join(root, "state", "hub.log"), "utf8");
-  return log.split("\n").filter((line) => line.includes(": listening at ")).length;
-};
+const copyPackage = Effect.fn("copyPackage")(function* copyPackage(root: string, version: string) {
+  const target = `${root}/events-mcp-${version}`;
+  yield* Effect.promise(() => $`mkdir ${target} && cp -R ${packageRoot}/src ${target}/src`.quiet());
+  const manifest = yield* encode({ version });
+  yield* Effect.promise(() => Bun.write(`${target}/package.json`, manifest));
+  yield* Effect.promise(() => $`ln -s ${nodeModules} ${target}/node_modules`.quiet());
 
-const copyPackage = (root: string, version: string) => {
-  const directory = join(root, `events-mcp-${version}`);
-  cpSync(join(packageRoot, "src"), join(directory, "src"), { recursive: true });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ version }));
-  symlinkSync(nodeModules, join(directory, "node_modules"), "dir");
-  return join(directory, "src", "main.ts");
-};
+  return `${target}/src/main.ts`;
+});
 
-const waitExit = (child: ChildProcess) =>
-  new Promise<number | null>((resolve) => {
-    if (child.exitCode !== null) {
-      resolve(child.exitCode);
-      return;
-    }
-    child.once("exit", (code) => resolve(code));
-  });
+const startHub = Effect.fn("startHub")(function* startHub(version: "0.0.0" | "9.9.9", ms?: number) {
+  const root = yield* directory;
+  const oldMain = yield* copyPackage(root, "0.0.0");
+  const newMain = yield* copyPackage(root, "9.9.9");
+  yield* Effect.promise(() => $`mkdir ${root}/run ${root}/state`.quiet());
+  const main = version === "0.0.0" ? oldMain : newMain;
 
-const stop = async (child: ChildProcess) => {
-  if (child.exitCode !== null) return;
-  const exited = waitExit(child);
-  child.kill("SIGKILL");
-  await exited;
-};
+  const hub = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.spawn(
+        [
+          "/bin/sh",
+          "-c",
+          'umask 077; exec "$1" "$2" hub >>"$3" 2>&1',
+          "hub",
+          process.execPath,
+          main,
+          `${root}/state/hub.log`,
+        ],
+        { env: environment(root), stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+      ),
+    ),
+    stop,
+  );
 
-const startHub = async (main: string, root: string) => {
-  mkdirSync(join(root, "run"), { recursive: true });
-  mkdirSync(join(root, "state"), { recursive: true });
-  const log = openSync(join(root, "state", "hub.log"), "a", 0o600);
-  let child: ChildProcess;
-  try {
-    child = spawn(process.execPath, [main, "hub"], {
-      env: environment(root),
-      stdio: ["ignore", log, log],
-    });
-  } finally {
-    closeSync(log);
-  }
-  if (!(await waitFor(() => socketExists(root))))
-    throw new Error("the hub did not create its socket");
-  return child;
-};
+  const started = yield* waitFor(socketExists(root))();
+  expect(started).toBe(true);
+  yield* Effect.addFinalizer(() => closed(root)(ms));
 
-test("a newer proxy replaces an older hub when no OpenCode session is connected", async () => {
-  const root = mkdtempSync(join(tmpdir(), "events-hub-version-"));
-  const clients: Client[] = [];
-  const children: ChildProcess[] = [];
-  try {
-    const oldMain = copyPackage(root, "0.0.0");
-    const newMain = copyPackage(root, "9.9.9");
-    const oldHub = await startHub(oldMain, root);
-    children.push(oldHub);
-    const old = await session(oldMain, root, "claude");
-    clients.push(old.client);
-    expect(await toolNames(old.client)).toContain("watch");
+  return { root, oldMain, newMain, hub };
+});
 
-    const oldExited = waitExit(oldHub);
-    const newer = await session(newMain, root, "claude");
-    clients.push(newer.client);
-    await oldExited;
-    expect(await toolNames(newer.client)).toContain("watch");
-    expect(listening(root)).toBe(2);
-  } finally {
-    for (const client of clients) await client.close().catch(() => {});
-    for (const child of children) await stop(child);
-    await waitFor(() => !socketExists(root));
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 30_000);
+it.live("a newer proxy replaces an older hub when no OpenCode session is connected", () =>
+  Effect.gen(function* replace() {
+    const { root, oldMain, newMain, hub } = yield* startHub("0.0.0");
+    const old = yield* session({ main: oldMain, root, harness: "claude" });
+    const oldTools = yield* toolNames(old.client);
+    expect(oldTools).toContain("watch");
+    const newer = yield* session({ main: newMain, root, harness: "claude" });
+    yield* Effect.promise(() => hub.exited);
+    const newTools = yield* toolNames(newer.client);
+    expect(newTools).toContain("watch");
+    const count = yield* listening(root);
+    expect(count).toBe(2);
+  }),
+);
 
-test("a newer proxy joins a hub while an OpenCode session is connected", async () => {
-  const root = mkdtempSync(join(tmpdir(), "events-hub-version-"));
-  const clients: Client[] = [];
-  try {
-    const oldMain = copyPackage(root, "0.0.0");
-    const newMain = copyPackage(root, "9.9.9");
-    await startHub(oldMain, root);
-    const opencode = await session(oldMain, root, "opencode");
-    clients.push(opencode.client);
-    expect(await toolNames(opencode.client)).not.toContain("watch");
+it.live("a newer proxy joins a hub while an OpenCode session is connected", () =>
+  Effect.gen(function* joinHub() {
+    const { root, oldMain, newMain } = yield* startHub("0.0.0");
+    const opencode = yield* session({ main: oldMain, root, harness: "opencode" });
+    const before = yield* toolNames(opencode.client);
+    expect(before).not.toContain("watch");
+    const newer = yield* session({ main: newMain, root, harness: "claude", stderr: "pipe" });
+    const tools = yield* toolNames(newer.client);
+    expect(tools).toContain("watch");
+    const after = yield* toolNames(opencode.client);
+    expect(after).not.toContain("watch");
 
-    const newer = await session(newMain, root, "claude", "pipe");
-    clients.push(newer.client);
-    expect(await toolNames(newer.client)).toContain("watch");
-    expect(await toolNames(opencode.client)).not.toContain("watch");
-    expect(
-      await waitFor(() => newer.diagnostics().includes("restart OpenCode to update the hub")),
-    ).toBe(true);
+    const warned = yield* waitFor(
+      Effect.sync(() => Str.includes("restart OpenCode to update the hub")(newer.diagnostics())),
+    )();
+
+    expect(warned).toBe(true);
     expect(newer.diagnostics()).toContain("0.0.0");
     expect(newer.diagnostics()).toContain("9.9.9");
-    expect(listening(root)).toBe(1);
-  } finally {
-    for (const client of clients) await client.close().catch(() => {});
-    await waitFor(() => !socketExists(root));
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 30_000);
+    const count = yield* listening(root);
+    expect(count).toBe(1);
+  }),
+);
 
-test("an older proxy works with a newer hub", async () => {
-  const root = mkdtempSync(join(tmpdir(), "events-hub-version-"));
-  const clients: Client[] = [];
-  try {
-    const newMain = copyPackage(root, "9.9.9");
-    const oldMain = copyPackage(root, "0.0.0");
-    await startHub(newMain, root);
-    const older = await session(oldMain, root, "claude");
-    clients.push(older.client);
-    expect(await toolNames(older.client)).toContain("watch");
-    expect(listening(root)).toBe(1);
-  } finally {
-    for (const client of clients) await client.close().catch(() => {});
-    await waitFor(() => !socketExists(root));
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 30_000);
+it.live("an older proxy works with a newer hub", () =>
+  Effect.gen(function* olderProxy() {
+    const { root, oldMain } = yield* startHub("9.9.9");
+    const older = yield* session({ main: oldMain, root, harness: "claude" });
+    const tools = yield* toolNames(older.client);
+    expect(tools).toContain("watch");
+    const count = yield* listening(root);
+    expect(count).toBe(1);
+  }),
+);
 
-test("two newer proxies started together end up on one hub", async () => {
-  const root = mkdtempSync(join(tmpdir(), "events-hub-version-"));
-  const clients: Client[] = [];
-  try {
-    const oldMain = copyPackage(root, "0.0.0");
-    const newMain = copyPackage(root, "9.9.9");
-    await startHub(oldMain, root);
-    const sessions = await Promise.all([
-      session(newMain, root, "claude"),
-      session(newMain, root, "claude"),
-    ]);
-    for (const { client } of sessions) clients.push(client);
-    for (const { client } of sessions) expect(await toolNames(client)).toContain("watch");
-    expect(listening(root)).toBe(2);
-  } finally {
-    for (const client of clients) await client.close().catch(() => {});
-    await waitFor(() => !socketExists(root), 15_000);
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 30_000);
+it.live("two newer proxies started together end up on one hub", () =>
+  Effect.gen(function* parallelProxies() {
+    const { root, newMain } = yield* startHub("0.0.0", 15_000);
+    const proxy = session({ main: newMain, root, harness: "claude" });
+    const sessions = yield* Effect.all([proxy, proxy], { concurrency: "unbounded" });
 
-test("a proxy exits when the hub never replies", async () => {
-  const root = mkdtempSync(join(tmpdir(), "events-hub-version-"));
-  mkdirSync(join(root, "run"), { recursive: true });
-  const sockets: net.Socket[] = [];
-  const server = net.createServer((socket) => sockets.push(socket));
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(join(root, "run", "hub.sock"), () => resolve());
-  });
-  try {
-    const newMain = copyPackage(root, "9.9.9");
-    const child = spawn(process.execPath, [newMain, "claude"], {
-      env: environment(root),
-      stdio: ["pipe", "ignore", "pipe"],
+    for (const { client } of sessions) {
+      const tools = yield* toolNames(client);
+      expect(tools).toContain("watch");
+    }
+
+    const count = yield* listening(root);
+    expect(count).toBe(2);
+  }),
+);
+
+it.live("a proxy exits when the hub never replies", () =>
+  Effect.gen(function* noReply() {
+    const root = yield* directory;
+    yield* Effect.promise(() => $`mkdir ${root}/run`.quiet());
+    const sockets: net.Socket[] = [];
+
+    const server = net.createServer((socket) => {
+      sockets.push(socket);
     });
-    let diagnostics = "";
-    child.stderr.on("data", (chunk) => {
-      diagnostics += String(chunk);
+
+    yield* Effect.callback<undefined, Error>((resume) => {
+      server.once("error", (error) => {
+        resume(Effect.fail(error));
+      });
+      server.listen(socketPath(root), () => {
+        resume(Effect.undefined);
+      });
     });
-    const code = await Promise.race([
-      waitExit(child),
-      new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 12_000)),
-    ]);
-    if (code === "timeout") await stop(child);
+    yield* Effect.addFinalizer(() =>
+      Effect.callback<undefined>((resume) => {
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+
+        server.close(() => {
+          resume(Effect.undefined);
+        });
+      }),
+    );
+
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.spawn([process.execPath, timedMain, "claude"], {
+          env: environment(root),
+          stdin: "pipe",
+          stdout: "ignore",
+          stderr: "pipe",
+        }),
+      ),
+      stop,
+    );
+
+    const [code, diagnostics] = yield* Effect.all(
+      [Effect.promise(() => child.exited), Effect.promise(() => new Response(child.stderr).text())],
+      { concurrency: "unbounded" },
+    ).pipe(Effect.timeout("12 seconds"));
+
     expect(code).toBe(1);
     expect(diagnostics).toContain("the hub did not answer");
-  } finally {
-    for (const socket of sockets) socket.destroy();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 30_000);
+  }),
+);

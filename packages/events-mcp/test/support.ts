@@ -1,40 +1,38 @@
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, SUBSCRIPTION_ID_META_KEY } from "@modelcontextprotocol/server";
-import {
-  ConfigProvider,
-  DateTime,
-  Effect,
-  Exit,
-  Layer,
-  PubSub,
-  Schema,
-  Scope,
-  Stream,
-  SubscriptionRef,
-} from "effect";
+import { pipe } from "effect";
+import * as Arr from "effect/Array";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { DecisionModel } from "../src/decision/decision-model.ts";
+import * as DecisionModel from "../src/decision/decision-model.ts";
 import type { Name as HarnessName } from "../src/harness/catalog.ts";
-import { makeGetTool, type LarkRequester } from "../src/lark/get.ts";
+import { LarkAuth } from "../src/lark/auth.ts";
+import type { LarkRequester } from "../src/lark/get.ts";
+import { LarkSocket } from "../src/lark/socket.ts";
+import { Lark } from "../src/lark/source.ts";
 import { Server } from "../src/server/server.ts";
-import {
-  Health,
-  SourceName,
-  type EventType,
-  type Event,
-  type Source,
-  type SourceError,
-} from "../src/source/contract.ts";
+import { Health, SourceName } from "../src/source/contract.ts";
+import type { EventType, Event, Source, SourceError } from "../src/source/contract.ts";
 import { Registry } from "../src/source/registry.ts";
 import { Feeds } from "../src/watch/feeds.ts";
 
-const lark = SourceName.make("lark");
 const other = SourceName.make("other");
+
 const larkMessage = "lark.im.message.receive_v1";
 
-// A watch that only needs the decide tool to exist, not to answer.
 export const unusedDecide: DecisionModel.Decide = () =>
-  Effect.fail(new DecisionModel.Failed({ message: "unused" }));
+  Effect.fail(DecisionModel.Failed.make({ message: "unused" }));
 
 interface Publish {
   readonly eventId?: string;
@@ -42,30 +40,47 @@ interface Publish {
   readonly payload: Schema.JsonObject;
 }
 
-export async function connect(
-  options: {
-    defaultExpiresInSeconds?: number;
-    decide?: DecisionModel.Decide | undefined;
-    eventTimeoutSeconds?: number;
-    harness?: HarnessName;
-    request?: LarkRequester;
-    otherSubscribeError?: SourceError | undefined;
-    sources?: ReadonlyArray<Source>;
-    transport?: (transport: ReturnType<typeof InMemoryTransport.createLinkedPair>[1]) => void;
-    config?: ConfigProvider.ConfigProvider;
-  } = {},
+type Arguments = NonNullable<Parameters<Client["callTool"]>[0]["arguments"]>;
+
+interface Options {
+  makeRunCode?: Parameters<typeof Server.make>[0]["makeRunCode"];
+  defaultExpiresInSeconds?: number;
+  decide?: DecisionModel.Decide | undefined;
+  eventTimeoutSeconds?: number;
+  harness?: HarnessName;
+  request?: LarkRequester;
+  otherSubscribeError?: SourceError | undefined;
+  sources?: readonly Source[];
+  transport?: (transport: ReturnType<typeof InMemoryTransport.createLinkedPair>[1]) => void;
+  config?: ConfigProvider.ConfigProvider;
+}
+
+export const scopedConnection = Effect.fnUntraced(function* scopedConnection(
+  options: Options = {},
 ) {
   const request: LarkRequester =
-    options.request ?? (async () => ({ code: 0, msg: "ok", data: null }));
-  const larkChannel = await Effect.runPromise(PubSub.unbounded<Event>());
-  const otherChannel = await Effect.runPromise(PubSub.unbounded<Event>());
-  const health = await Effect.runPromise(SubscriptionRef.make<Health>(Health.Live()));
-  const sources: ReadonlyArray<Source> = options.sources ?? [
+    options.request ?? (() => Promise.resolve({ code: 0, msg: "ok", data: null }));
+
+  const scope = yield* Scope.make();
+  yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+  const larkChannel = yield* Effect.acquireRelease(PubSub.unbounded<Event>(), PubSub.shutdown);
+  const otherChannel = yield* Effect.acquireRelease(PubSub.unbounded<Event>(), PubSub.shutdown);
+  const health = yield* SubscriptionRef.make<Health>(Health.Live());
+
+  const subscribe = Effect.fnUntraced(function* subscribe(channel: PubSub.PubSub<Event>) {
+    const pubsub = yield* PubSub.subscribe(channel);
+
+    return { events: Stream.fromSubscription(pubsub), health: SubscriptionRef.changes(health) };
+  });
+
+  const lark = Lark.source.pipe(
+    Effect.provideService(LarkAuth.Service, { appId: "test", appSecret: "test", request }),
+    Effect.provideService(LarkSocket.Service, { subscribe: () => subscribe(larkChannel) }),
+  );
+
+  const sources: readonly Source[] = options.sources ?? [
     {
-      name: lark,
-      tools: {
-        get: makeGetTool(request),
-      },
+      ...(yield* lark),
       instructions: "Lark instructions.",
       events: [
         {
@@ -77,16 +92,9 @@ export async function connect(
               message: { type: "object", properties: { chat_id: { type: "string" } } },
             },
           },
-          subscribe: () =>
-            Effect.gen(function* () {
-              const pubsub = yield* PubSub.subscribe(larkChannel);
-              return {
-                events: Stream.fromSubscription(pubsub),
-                health: SubscriptionRef.changes(health),
-              };
-            }),
+          subscribe: () => subscribe(larkChannel),
         },
-      ] satisfies ReadonlyArray<EventType>,
+      ] satisfies readonly EventType[],
     },
     {
       name: other,
@@ -99,46 +107,44 @@ export async function connect(
           payload: { type: "object" },
           subscribe: () =>
             options.otherSubscribeError === undefined
-              ? Effect.gen(function* () {
-                  const pubsub = yield* PubSub.subscribe(otherChannel);
-                  return {
-                    events: Stream.fromSubscription(pubsub),
-                    health: SubscriptionRef.changes(health),
-                  };
-                })
+              ? subscribe(otherChannel)
               : Effect.fail(options.otherSubscribeError),
         },
-      ] satisfies ReadonlyArray<EventType>,
+      ] satisfies readonly EventType[],
     },
   ];
+
   const registryLayer = Registry.layer(Effect.succeed(sources));
+
   const decisionModelLayer = Layer.succeed(
     DecisionModel.Service,
     DecisionModel.Service.of({ decide: options.decide ?? unusedDecide }),
   );
-  const scope = await Effect.runPromise(Scope.make());
-  const context = await Effect.runPromise(
-    Layer.build(
-      Layer.merge(Feeds.layer.pipe(Layer.provideMerge(registryLayer)), decisionModelLayer),
-    ).pipe(Effect.provideService(Scope.Scope, scope)),
+
+  const context = yield* Feeds.layer.pipe(
+    Layer.provideMerge(registryLayer),
+    Layer.merge(decisionModelLayer),
+    Layer.buildWithScope(scope),
   );
-  const server = await Effect.runPromise(
-    Server.make({
-      harness: options.harness ?? "opencode",
-      scope,
-      watches: new Map(),
-      defaultExpiresInSeconds: options.defaultExpiresInSeconds ?? 60,
-      eventTimeoutSeconds: options.eventTimeoutSeconds ?? 30,
-    }).pipe(
-      Effect.provide(context),
-      Effect.provideService(
-        ConfigProvider.ConfigProvider,
-        options.config ?? ConfigProvider.fromEnv(),
-      ),
+
+  const server = yield* Server.make({
+    makeRunCode: options.makeRunCode,
+    harness: options.harness ?? "opencode",
+    scope,
+    watches: new Map(),
+    defaultExpiresInSeconds: options.defaultExpiresInSeconds ?? 60,
+    eventTimeoutSeconds: options.eventTimeoutSeconds ?? 30,
+  }).pipe(
+    Effect.provide(context),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      options.config ?? ConfigProvider.fromEnv(),
     ),
   );
+
   const client = new Client({ name: "test", version: "1" });
-  const notifications: Array<{
+
+  const notifications: {
     type: string;
     id: string | number;
     eventId?: string;
@@ -146,31 +152,34 @@ export async function connect(
     data?: unknown;
     timestamp?: string;
     reason?: string;
-  }> = [];
+  }[] = [];
+
   const subscribed = {
     cursor: Schema.Null,
     _meta: Schema.Struct({
       [SUBSCRIPTION_ID_META_KEY]: Schema.Union([Schema.String, Schema.Finite]),
     }),
   };
+
   const params = Schema.toStandardSchemaV1(
     Schema.Struct({
       ...subscribed,
       eventId: Schema.optionalKey(Schema.String),
       name: Schema.optionalKey(Schema.String),
       timestamp: Schema.optionalKey(Schema.String),
-      // OpenCode drops an event whose data is not an object.
+
       data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
       error: Schema.optionalKey(Schema.Struct({ code: Schema.Finite, message: Schema.String })),
     }),
   );
-  // OpenCode drops an active notification that does not grant a heartbeat.
+
   const activeParams = Schema.toStandardSchemaV1(
     Schema.Struct({
       ...subscribed,
       heartbeatMs: Schema.Int.check(Schema.isGreaterThan(0)),
     }),
   );
+
   client.setNotificationHandler(
     "notifications/events/active",
     { params: activeParams },
@@ -178,6 +187,7 @@ export async function connect(
       notifications.push({ type: "active", id: value._meta[SUBSCRIPTION_ID_META_KEY] });
     },
   );
+
   for (const type of ["heartbeat", "event", "error", "terminated"]) {
     client.setNotificationHandler(`notifications/events/${type}`, { params }, (value) => {
       notifications.push({
@@ -191,7 +201,10 @@ export async function connect(
       });
     });
   }
-  const channel: Array<{ content: string; meta?: Record<string, string> }> = [];
+
+  const channel: { content: string; meta?: Record<string, string> }[] = [];
+  const deliveries = yield* Queue.unbounded<(typeof channel)[number]>();
+
   client.setNotificationHandler(
     "notifications/claude/channel",
     {
@@ -204,56 +217,22 @@ export async function connect(
     },
     (value) => {
       channel.push(value);
+      Queue.offerUnsafe(deliveries, value);
     },
   );
   const [a, b] = InMemoryTransport.createLinkedPair();
   options.transport?.(b);
-  await server.connect(b);
-  await client.connect(a);
+  yield* Effect.promise(() => server.connect(b));
+  yield* Effect.promise(() => client.connect(a));
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(() => client.close()).pipe(Effect.andThen(Effect.promise(() => server.close()))),
+  );
   const channels = { lark: larkChannel, other: otherChannel };
-  const controllers: AbortController[] = [];
-  const requests: Promise<unknown>[] = [];
   const result = Schema.toStandardSchemaV1(Schema.Unknown);
-  return {
-    client,
-    notifications,
-    channel,
-    stream(args: Record<string, unknown>, name: string = larkMessage) {
-      const controller = new AbortController();
-      controllers.push(controller);
-      const done = client
-        .request({ method: "events/stream", params: { name, arguments: args } }, result, {
-          signal: controller.signal,
-          timeout: 120_000,
-        })
-        .catch((error: unknown) => error);
-      requests.push(done);
-      return { done, abort: () => controller.abort() };
-    },
-    publish(event: Publish, source: keyof typeof channels = "lark") {
-      Effect.runSync(
-        PubSub.publish(channels[source], {
-          ...(event.eventId === undefined ? {} : { id: event.eventId }),
-          occurredAt: DateTime.makeUnsafe(event.occurredAt ?? new Date().toISOString()),
-          payload: event.payload,
-        }),
-      );
-    },
-    async call(name: string, args: Record<string, unknown> = {}) {
-      const response = await client.request(
-        { method: "tools/call", params: { name, arguments: args } },
-        Schema.toStandardSchemaV1(
-          Schema.Struct({ content: Schema.Array(Schema.Struct({ text: Schema.String })) }),
-        ),
-      );
-      return JSON.parse(response.content[0]?.text ?? "null");
-    },
-    /** Arms a watch with code, in a harness that has the watch tool. */
-    watch(id: string, code: string, event: string = larkMessage) {
-      return this.call("watch", { event, id, code });
-    },
-    async callRaw(name: string, args: Record<string, unknown> = {}) {
-      const response = await client.request(
+
+  const requestTool = (name: string, args: Arguments) =>
+    Effect.promise(() =>
+      client.request(
         { method: "tools/call", params: { name, arguments: args } },
         Schema.toStandardSchemaV1(
           Schema.Struct({
@@ -261,17 +240,73 @@ export async function connect(
             isError: Schema.optionalKey(Schema.Boolean),
           }),
         ),
+      ),
+    );
+
+  const callRaw = (name: string, args: Arguments = {}) =>
+    requestTool(name, args).pipe(
+      Effect.map((response) => ({
+        text: response.content[0]?.text ?? "",
+        isError: response.isError === true,
+      })),
+    );
+
+  const call = (name: string, args: Arguments = {}) =>
+    requestTool(name, args).pipe(
+      Effect.flatMap((response) =>
+        Schema.decodeEffect(Schema.fromJsonString(Schema.Json))(
+          response.content[0]?.text ?? "null",
+        ),
+      ),
+    );
+
+  return {
+    client,
+    notifications,
+    channel,
+    nextWake: Queue.take(deliveries),
+    stream: Effect.fnUntraced(function* stream(args: Arguments, name: string = larkMessage) {
+      const fiber = yield* Effect.promise((signal) =>
+        client
+          .request({ method: "events/stream", params: { name, arguments: args } }, result, {
+            signal,
+            timeout: 120_000,
+          })
+          .catch((error: unknown) => error),
+      ).pipe(Effect.forkScoped);
+
+      return { done: Fiber.join(fiber), abort: Fiber.interrupt(fiber) };
+    }),
+    publish(event: Publish, source: keyof typeof channels = "lark") {
+      const data = {
+        occurredAt:
+          event.occurredAt === undefined
+            ? DateTime.nowUnsafe()
+            : DateTime.makeUnsafe(event.occurredAt),
+        payload: event.payload,
+      };
+
+      PubSub.publishUnsafe(
+        channels[source],
+        event.eventId === undefined ? data : { ...data, id: event.eventId },
       );
-      return { text: response.content[0]?.text ?? "", isError: response.isError === true };
     },
-    async close() {
-      for (const controller of controllers) controller.abort();
-      await Promise.all(requests);
-      await client.close();
-      await server.close();
-      await Effect.runPromise(PubSub.shutdown(larkChannel));
-      await Effect.runPromise(PubSub.shutdown(otherChannel));
-      await Effect.runPromise(Scope.close(scope, Exit.void));
-    },
+    call,
+    callRaw,
+    watchIds: call("watches").pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(
+          Schema.Struct({ watches: Schema.Array(Schema.Struct({ id: Schema.String })) }),
+        ),
+      ),
+      Effect.map(({ watches }) =>
+        pipe(
+          watches,
+          Arr.map(({ id }) => id),
+        ),
+      ),
+    ),
+    watch: (id: string, code: string, event: string = larkMessage) =>
+      call("watch", { event, id, code }),
   };
-}
+});

@@ -1,72 +1,120 @@
-import { Config, Context, Effect, Layer, Option, Redacted, Schema } from "effect";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientRequest,
-  type HttpClientResponse,
-} from "effect/http";
+import * as Config from "effect/Config";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as String from "effect/String";
 
-import { Rejected, Secret, type SourceError, Unavailable } from "../source/contract.ts";
-import type { GetInput } from "../source/tool.ts";
+import { Rejected, Secret, Unavailable } from "../source/contract.ts";
+import type { SourceError } from "../source/contract.ts";
+import type { GetInput, RestPath } from "../source/tool.ts";
 
 export const token = Config.schema(Secret, "CODEMAGIC_TOKEN").pipe(Effect.map(Redacted.value));
 
+type Request =
+  | { readonly method: "GET"; readonly url: string; readonly query?: GetInput["query"] }
+  | { readonly method: "POST"; readonly url: string; readonly body?: Schema.JsonObject };
+
+interface Response {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly json: Effect.Effect<unknown, { readonly message: string }>;
+  readonly text: Effect.Effect<string, { readonly message: string }>;
+}
+
 export interface Interface {
-  /** Sends a request with the token. Fails on an error status, except 404 and 409. */
-  readonly send: (
-    request: HttpClientRequest.HttpClientRequest,
-    label: string,
-  ) => Effect.Effect<HttpClientResponse.HttpClientResponse, SourceError>;
-  /** Reads a path under /api/v3. None when it does not exist or the token cannot read it. */
+  readonly send: (request: Request, label: string) => Effect.Effect<Response, SourceError>;
+
   readonly read: (
-    path: string,
+    path: typeof RestPath.Type,
     query?: GetInput["query"],
   ) => Effect.Effect<Option.Option<Schema.JsonObject>, SourceError>;
 }
 
-export class Service extends Context.Service<Service, Interface>()("@events-mcp/CodemagicClient") {}
+export class Service extends Context.Service<Service, Interface>()(
+  "@luckuveryx/events-mcp/codemagic/client/Service",
+) {}
+
+const toRequest = (request: Request) => {
+  if (request.method === "GET") {
+    return HttpClientRequest.get(request.url, { urlParams: request.query ?? {} });
+  }
+
+  const post = HttpClientRequest.post(request.url);
+
+  return request.body === undefined ? post : HttpClientRequest.bodyJsonUnsafe(post, request.body);
+};
+
+interface Transport {
+  readonly execute: (
+    request: ReturnType<typeof toRequest>,
+  ) => Effect.Effect<Response, { readonly message: string }>;
+}
 
 export const makeClient = (options: {
   readonly token: string;
-  readonly http: HttpClient.HttpClient;
+  readonly http: Transport;
 }): Interface => {
-  const send = Effect.fnUntraced(function* (
-    request: HttpClientRequest.HttpClientRequest,
-    label: string,
-  ) {
+  const send = Effect.fnUntraced(function* send(request: Request, label: string) {
     const response = yield* options.http
-      .execute(HttpClientRequest.setHeader(request, "x-auth-token", options.token))
+      .execute(HttpClientRequest.setHeader(toRequest(request), "x-auth-token", options.token))
       .pipe(
-        Effect.mapError(
-          () => new Unavailable({ message: `Could not reach Codemagic for ${label}` }),
+        Effect.mapError((cause) =>
+          Unavailable.make({
+            message: `Could not reach Codemagic for ${label}`,
+            cause: Redacted.make(cause),
+          }),
         ),
       );
+
     const { status } = response;
-    if ((status >= 200 && status < 300) || status === 404 || status === 409) return response;
+
+    if ((status >= 200 && status < 300) || status === 404 || status === 409) {
+      return response;
+    }
+
     const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-    const message = `Codemagic HTTP ${status} on ${label}: ${body.slice(0, 300)}`;
-    if (status === 401)
-      return yield* new Rejected({ message: `${message}. Check CODEMAGIC_TOKEN.` });
-    if (status === 408 || status === 429 || status >= 500)
-      return yield* new Unavailable({ message });
-    return yield* new Rejected({ message });
+    const message = `Codemagic HTTP ${status} on ${label}: ${String.slice(0, 300)(body)}`;
+
+    if (status === 401) {
+      return yield* Rejected.make({ message: `${message}. Check CODEMAGIC_TOKEN.` });
+    }
+
+    if (status === 408 || status === 429 || status >= 500) {
+      return yield* Unavailable.make({ message });
+    }
+
+    return yield* Rejected.make({ message });
   });
 
-  const read = Effect.fn("CodemagicClient.read")(function* (
-    path: string,
+  const read = Effect.fn("CodemagicClient.read")(function* read(
+    path: typeof RestPath.Type,
     query: GetInput["query"] = {},
   ) {
     const url = `https://codemagic.io/api/v3${path}`;
-    const response = yield* send(HttpClientRequest.get(url, { urlParams: query }), path);
-    // Codemagic answers a missing resource with its web app's HTML page and status 200.
-    if (response.status === 404 || !response.headers["content-type"]?.includes("json"))
+    const response = yield* send({ method: "GET", url, query }, path);
+
+    if (
+      response.status === 404 ||
+      !String.includes("json")(response.headers["content-type"] ?? "")
+    ) {
       return Option.none();
+    }
+
     return yield* response.json.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Schema.JsonObject)),
       Effect.mapBoth({
         onSuccess: Option.some,
-        onFailure: () =>
-          new Unavailable({ message: `Codemagic returned an unexpected response for ${path}` }),
+        onFailure: (cause) =>
+          Unavailable.make({
+            message: `Codemagic returned an unexpected response for ${path}`,
+            cause: Redacted.make(cause),
+          }),
       }),
     );
   });
@@ -74,15 +122,18 @@ export const makeClient = (options: {
   return { send, read };
 };
 
-export const layer = (token: string) =>
+export const layer = (credential: string) =>
   Layer.effect(
     Service,
     HttpClient.HttpClient.pipe(
-      Effect.provide(FetchHttpClient.layer),
-      // A redirect could carry the token to another host.
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-      Effect.map((http) => Service.of(makeClient({ token, http }))),
+      Effect.map((http) => Service.of(makeClient({ token: credential, http }))),
+    ),
+  ).pipe(
+    Layer.provide(
+      FetchHttpClient.layer.pipe(
+        Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { redirect: "manual" })),
+      ),
     ),
   );
 
-export * as CodemagicClient from "./client.ts";
+export const CodemagicClient = { Service, token, layer };

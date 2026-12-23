@@ -1,22 +1,27 @@
-import { expect, test, vi } from "vitest";
+import { expect, it, vi } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
-import { connect } from "../support.ts";
+import { scopedConnection } from "../support.ts";
 
-test("a watch stays open until its chosen expiry", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const h = await connect({ harness: "claude", defaultExpiresInSeconds: 3600 });
-  const open = async () =>
-    (await h.call("watches")).watches.map((watch: { id: string }) => watch.id);
-  try {
+it.effect("a watch stays open until its chosen expiry", () =>
+  Effect.gen(function* expiry() {
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        vi.useRealTimers();
+      }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const h = yield* scopedConnection({ harness: "claude", defaultExpiresInSeconds: 3600 });
+
     const watch = { event: "lark.im.message.receive_v1", code: "return null" };
-    await h.call("watch", { ...watch, id: "long", expiresInSeconds: 28_800 });
-    await h.call("watch", { ...watch, id: "standard" });
-    await vi.advanceTimersByTimeAsync(2 * 3_600_000);
-    expect(await open()).toEqual(["long"]);
-    await vi.advanceTimersByTimeAsync(6 * 3_600_000);
-    expect(await open()).toEqual([]);
-  } finally {
-    await h.close();
-    vi.useRealTimers();
-  }
-});
+    yield* h.call("watch", { ...watch, id: "long", expiresInSeconds: 28_800 });
+    yield* h.call("watch", { ...watch, id: "standard" });
+    yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2 * 3_600_000));
+    const afterTwoHours = yield* h.watchIds;
+    expect(afterTwoHours).toEqual(["long"]);
+    yield* Effect.promise(() => vi.advanceTimersByTimeAsync(6 * 3_600_000));
+    const afterEightHours = yield* h.watchIds;
+    expect(afterEightHours).toEqual([]);
+  }),
+);

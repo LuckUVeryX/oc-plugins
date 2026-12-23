@@ -1,55 +1,41 @@
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
-import { expect, onTestFinished, test } from "vitest";
+import { directory, stop, encode, initialize, main } from "./support.ts";
 
-const main = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
+it.live("a broken stdout ends the connection while stdin stays open", () =>
+  Effect.gen(function* brokenPipe() {
+    const dir = yield* directory;
 
-const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.spawn([process.execPath, main, "claude"], {
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, EVENTS_MCP_HUB_DIR: dir },
+        }),
+      ),
+      stop,
+    );
 
-test("a broken stdout ends the connection while stdin stays open", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "events-transport-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const child = spawn(process.execPath, [main, "claude"], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, EVENTS_MCP_HUB_DIR: dir },
-  });
-  let stderr = "";
-  child.stderr.on("data", (chunk) => {
-    stderr += String(chunk);
-  });
-  child.stdin.write(
-    line({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: {},
-        clientInfo: { name: "broken-pipe", version: "0" },
-      },
-    }),
-  );
-  const initialized = await Promise.race([
-    new Promise<"ready">((resolve) => child.stdout.once("data", () => resolve("ready"))),
-    new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 5_000)),
-  ]);
-  if (initialized === "timeout") {
-    child.kill("SIGKILL");
-    throw new Error(`no initialize response\n${stderr}`);
-  }
+    const reader = child.stdout.getReader();
+    const request = yield* initialize("broken-pipe");
+    yield* Effect.promise(() => Promise.resolve(child.stdin.write(`${request}\n`)));
+    yield* Effect.promise(() => Promise.resolve(child.stdin.flush()));
+    const response = yield* Effect.promise(() => reader.read()).pipe(Effect.timeout("5 seconds"));
+    expect(response.done).toBe(false);
+    yield* Effect.promise(() => reader.cancel());
+    const list = yield* encode({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    yield* Effect.promise(() => Promise.resolve(child.stdin.write(`${list}\n`)));
+    yield* Effect.promise(() => Promise.resolve(child.stdin.flush()));
 
-  child.stdout.destroy();
-  child.stdin.write(line({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }));
+    const [exited, stderr] = yield* Effect.all(
+      [Effect.promise(() => child.exited), Effect.promise(() => new Response(child.stderr).text())],
+      { concurrency: "unbounded" },
+    ).pipe(Effect.timeout("5 seconds"));
 
-  const exited = await Promise.race([
-    new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code))),
-    new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 5_000)),
-  ]);
-  if (exited === "timeout") child.kill("SIGKILL");
-  expect(stderr).toContain("EPIPE");
-  expect(exited).not.toBe("timeout");
-});
+    expect(stderr).toContain("EPIPE");
+    expect(exited).toBeTypeOf("number");
+  }),
+);

@@ -1,9 +1,10 @@
-import { Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
-import { instructions, listEventsInstructions, type Tools } from "./harness.ts";
+import { instructions, listEventsInstructions, variants } from "./harness.ts";
+import type { Tools } from "./harness.ts";
 
-export const harness: Tools = {
-  _tag: "Tools",
+export const harness: Tools = variants.Tools({
   capabilities: { experimental: { "claude/channel": {} } },
   instructions: instructions({
     arm: listEventsInstructions,
@@ -12,9 +13,11 @@ export const harness: Tools = {
     ],
   }),
   watchParams: Schema.Struct({}),
-  wake: (send, { id, event, text }) =>
-    send({
-      method: "notifications/claude/channel",
-      params: { content: text, meta: { watch_id: id, event } },
-    }),
-};
+  bind: (send) =>
+    Effect.succeed(({ id, event, text }) =>
+      send({
+        method: "notifications/claude/channel",
+        params: { content: text, meta: { watch_id: id, event } },
+      }),
+    ),
+});

@@ -1,23 +1,14 @@
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Record from "effect/Record";
+import * as Schema from "effect/Schema";
 
-import { ToolError, type Tool } from "./contract.ts";
+import { ToolError } from "./contract.ts";
+import type { Tool } from "./contract.ts";
+import type { GetInput as GetInputSchema } from "./schemas.ts";
 
-const QueryValue = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]);
+export type GetInput = typeof GetInputSchema.Type;
 
-export const GetInput = Schema.Struct({
-  path: Schema.String.annotate({
-    description: "Endpoint path after the API prefix. Starts with / and has no query string.",
-  }),
-  query: Schema.optionalKey(
-    Schema.Record(Schema.String, QueryValue).annotate({
-      description: "Query parameters as name and value pairs. Numbers and booleans are allowed.",
-    }),
-  ),
-});
-export type GetInput = typeof GetInput.Type;
-
-export const validPath = (path: string) =>
-  path.startsWith("/") && !path.includes("//") && !path.includes("..") && !/[?#\\%\s]/.test(path);
+export { GetInput, GitlabPath, RestPath } from "./schemas.ts";
 
 export const makeTool = <Input>(options: {
   readonly description: string;
@@ -26,12 +17,13 @@ export const makeTool = <Input>(options: {
 }): Tool => {
   const decode = Schema.decodeUnknownEffect(options.input);
   const { schema, definitions } = Schema.toJsonSchemaDocument(options.input);
+
   return {
     description: options.description,
-    inputSchema: Object.keys(definitions).length === 0 ? schema : { ...schema, $defs: definitions },
+    inputSchema: Record.isEmptyRecord(definitions) ? schema : { ...schema, $defs: definitions },
     run: (input) =>
       decode(input).pipe(
-        Effect.mapError((issue) => new ToolError({ message: issue.message })),
+        Effect.mapError((issue) => ToolError.make({ message: issue.message, cause: issue })),
         Effect.flatMap(options.run),
       ),
   };
