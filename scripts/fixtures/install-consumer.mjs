@@ -8,7 +8,9 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as String from "effect/String";
+import * as TestClock from "effect/testing/TestClock";
 
 const { forEach } = Effect;
 
@@ -77,75 +79,32 @@ const isMissing = Schema.is(Schema.Struct({ code: Schema.Literal("ENOENT") }));
 /** @type {Map<string, string>} */
 const resolved = new Map();
 
-/**
- * @param {URL} file
- * @returns {Effect.Effect<Option.Option<string>, typeof ConsumerFailure.Type>}
- */
-const readText = (file) =>
-  perform(() => Bun.file(file).text()).pipe(
-    Effect.asSome,
-    Effect.catchIf(
-      ({ cause }) => isMissing(cause),
-      () => Effect.succeedNone,
-    ),
-  );
+const dependency = Effect.fnUntraced(function* checkDependency(
+  /** @type {{ from: string, name: string, entry?: string }} */
+  { from, name, entry },
+) {
+  const origin = pathToFileURL(from);
+  const start = entry === undefined ? origin : import.meta.resolve(entry, origin.href);
+  let directory = new URL(".", start);
 
-/** @param {URL} directory */
-const physical = (directory) =>
-  perform(() => Bun.$`/bin/pwd -P`.cwd(fileURLToPath(directory)).text()).pipe(
-    Effect.map(String.trimEnd),
-  );
+  while (true) {
+    const base = entry === undefined ? new URL(`node_modules/${name}/`, directory) : directory;
+    const file = Bun.file(new URL("package.json", base));
 
-const ascend = Effect.fnUntraced(
-  function* walk(
-    /** @type {URL} */
-    start,
-    /** @type {string} */
-    missing,
-    /** @type {(directory: URL) => Effect.Effect<Option.Option<string>, typeof ConsumerFailure.Type | Schema.SchemaError>} */
-    find,
-  ) {
-    let directory = start;
+    const text = yield* perform(() => file.text()).pipe(
+      Effect.catchIf(
+        ({ cause }) => isMissing(cause),
+        () => Effect.undefined,
+      ),
+    );
 
-    while (true) {
-      const found = yield* find(directory);
+    if (text !== undefined) {
+      const manifest = yield* decodePackage(text);
 
-      if (Option.isSome(found)) {
-        return found.value;
-      }
-
-      const parent = new URL("..", directory);
-      assert.notEqual(parent.href, directory.href, missing);
-      directory = parent;
-    }
-  },
-);
-
-/**
- * @param {string} from
- * @param {string} name
- * @param {string} entry
- */
-const dependency = (from, name, entry) =>
-  ascend(
-    new URL(".", import.meta.resolve(entry, pathToFileURL(from).href)),
-    `${name}: package manifest not found`,
-    (directory) =>
-      Effect.gen(function* check() {
-        const text = yield* readText(new URL("package.json", directory));
-
-        if (Option.isNone(text)) {
-          return Option.none();
-        }
-
-        const manifest = yield* decodePackage(text.value);
-
-        if (manifest.name !== name) {
-          return Option.none();
-        }
-
+      if (manifest.name === name) {
         assert.equal(manifest.version, expected.versions[name], `${name}: installed version`);
-        const location = yield* physical(directory);
+        const physical = yield* perform(() => Bun.$`/bin/pwd -P`.cwd(fileURLToPath(base)).text());
+        const location = String.trimEnd(physical);
         assert.ok(
           String.startsWith(`${process.cwd()}/`)(location),
           `${name}: resolved outside consumer`,
@@ -153,23 +112,17 @@ const dependency = (from, name, entry) =>
         assert.equal(location, resolved.get(name) ?? location, `${name}: duplicate family`);
         resolved.set(name, location);
 
-        return Option.some(location);
-      }),
-  );
+        return;
+      }
 
-/**
- * @param {string} from
- * @param {string} name
- */
-const installed = (from, name) =>
-  ascend(new URL(".", pathToFileURL(from)), `${name}: package not installed`, (directory) => {
-    const candidate = new URL(`node_modules/${name}/package.json`, directory);
+      assert.ok(entry !== undefined, `${name}: unexpected package at ${base.href}`);
+    }
 
-    return Effect.map(
-      readText(candidate),
-      Option.map(() => fileURLToPath(candidate)),
-    );
-  }).pipe(Effect.flatMap((file) => dependency(from, name, file)));
+    const parent = new URL("..", directory);
+    assert.notEqual(parent.href, directory.href, `${name}: package manifest not found`);
+    directory = parent;
+  }
+});
 
 const catalog = [
   "lark.im.message.receive_v1",
@@ -329,36 +282,6 @@ const decodePlugin = Schema.decodeUnknownEffect(
   }),
 );
 
-/**
- * @param {unknown} value
- * @returns {value is { Effect: Pick<typeof import("effect").Effect, "runPromise" | "scoped" | "gen" | "provide" | "succeed" | "sync">, Stream: Pick<typeof import("effect").Stream, "fromIterable"> }}
- */
-const isRuntime = (value) =>
-  Schema.is(
-    Schema.Struct({
-      Effect: Schema.Struct({
-        runPromise: callable,
-        scoped: callable,
-        gen: callable,
-        provide: callable,
-        succeed: callable,
-        sync: callable,
-      }),
-      Stream: Schema.Struct({ fromIterable: callable }),
-    }),
-  )(value);
-
-/**
- * @param {unknown} value
- * @returns {value is { TestClock: Pick<typeof import("effect/testing").TestClock, "adjust" | "layer"> }}
- */
-const isTesting = (value) =>
-  Schema.is(
-    Schema.Struct({
-      TestClock: Schema.Struct({ adjust: callable, layer: callable }),
-    }),
-  )(value);
-
 const verifyPackage = Effect.fnUntraced(
   function* checkPackage(
     /** @type {typeof Manifest.Type} */
@@ -372,7 +295,7 @@ const verifyPackage = Effect.fnUntraced(
           [manifest.dependencies, manifest.peerDependencies, manifest.optionalDependencies],
           Arr.flatMap((deps) => Record.keys(deps ?? {})),
         ),
-        (name) => installed(entry, name),
+        (name) => dependency({ from: entry, name }),
         { concurrency: 1, discard: true },
       );
 
@@ -398,10 +321,14 @@ const verifyPackage = Effect.fnUntraced(
       const location = Bun.resolveSync(entry, process.cwd());
       assert.ok(String.startsWith(`${process.cwd()}/`)(location));
 
-      yield* forEach(Record.keys(manifest.peerDependencies), (name) => installed(entry, name), {
-        concurrency: 1,
-        discard: true,
-      });
+      yield* forEach(
+        Record.keys(manifest.peerDependencies),
+        (name) => dependency({ from: entry, name }),
+        {
+          concurrency: 1,
+          discard: true,
+        },
+      );
 
       yield* Console.log(
         `${manifest.name}: installed TUI entrypoint and peer dependencies resolve`,
@@ -415,21 +342,19 @@ const verifyPackage = Effect.fnUntraced(
     const { default: plugin } = yield* decodePlugin(module);
     const entry = fileURLToPath(import.meta.resolve(manifest.name));
     assert.equal(plugin.id, manifest.name);
-    yield* dependency(entry, "effect", "effect");
-    yield* dependency(entry, "@opencode/plugin", "@opencode/plugin/effect");
+    yield* dependency({ from: entry, name: "effect", entry: "effect" });
+    yield* dependency({ from: entry, name: "@opencode/plugin", entry: "@opencode/plugin/effect" });
 
-    const sdk = import.meta.resolve("@opencode/plugin/effect");
-    /** @type {unknown} */
-    const runtime = yield* perform(() => import(import.meta.resolve("effect", sdk)));
-    /** @type {unknown} */
-    const testing = yield* perform(() => import(import.meta.resolve("effect/testing", sdk)));
-    assert.ok(isRuntime(runtime));
-    assert.ok(isTesting(testing));
-    const { Effect: HostEffect, Stream } = runtime;
-    const { TestClock } = testing;
+    const sdk = fileURLToPath(import.meta.resolve("@opencode/plugin/effect"));
+    yield* dependency({ from: sdk, name: "effect", entry: "effect" });
+    yield* dependency({ from: import.meta.path, name: "effect", entry: "effect" });
 
     if (Record.has(manifest.peerDependencies, "@opencode/schema")) {
-      yield* dependency(entry, "@opencode/schema", "@opencode/schema/session");
+      yield* dependency({
+        from: entry,
+        name: "@opencode/schema",
+        entry: "@opencode/schema/session",
+      });
     }
 
     yield* forEach(
@@ -444,36 +369,28 @@ const verifyPackage = Effect.fnUntraced(
     if (manifest.name === "oc-idle") {
       /** @type {string[]} */
       const compacted = [];
-      yield* perform(() =>
-        HostEffect.runPromise(
-          HostEffect.scoped(
-            HostEffect.gen(function* verifyIdle() {
-              yield* plugin.effect({
-                options: { idleMinutes: 1, minTokens: 10 },
-                event: {
-                  subscribe: () =>
-                    Stream.fromIterable([
-                      ...finished("ses_cancelled", 11),
-                      { type: "session.execution.started", data: { sessionID: "ses_cancelled" } },
-                      ...finished("ses_equal", 10),
-                      ...finished("ses_child", 11),
-                      ...finished("ses_large", 11),
-                    ]),
-                },
-                session: {
-                  get: ({ sessionID = "" }) =>
-                    HostEffect.succeed({
-                      parentID: sessionID === "ses_child" ? "ses_parent" : undefined,
-                    }),
-                  compact: ({ sessionID = "" }) => HostEffect.sync(() => compacted.push(sessionID)),
-                },
-              });
-              yield* TestClock.adjust("1 minute");
-              assert.deepEqual(compacted, ["ses_large"]);
+      yield* plugin.effect({
+        options: { idleMinutes: 1, minTokens: 10 },
+        event: {
+          subscribe: () =>
+            Stream.fromIterable([
+              ...finished("ses_cancelled", 11),
+              { type: "session.execution.started", data: { sessionID: "ses_cancelled" } },
+              ...finished("ses_equal", 10),
+              ...finished("ses_child", 11),
+              ...finished("ses_large", 11),
+            ]),
+        },
+        session: {
+          get: ({ sessionID = "" }) =>
+            Effect.succeed({
+              parentID: sessionID === "ses_child" ? "ses_parent" : undefined,
             }),
-          ).pipe(HostEffect.provide(TestClock.layer())),
-        ),
-      );
+          compact: ({ sessionID = "" }) => Effect.sync(() => compacted.push(sessionID)),
+        },
+      });
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(compacted, ["ses_large"]);
       yield* Console.log(
         "idle timer, cancellation, token threshold, and root-session filter passed",
       );
@@ -485,8 +402,10 @@ await forEach(expected.packages, verifyPackage, {
   concurrency: "unbounded",
   discard: true,
 }).pipe(
+  Effect.scoped,
   Effect.andThen(
     Console.log("public exports, package contracts, and one compatible dependency family passed"),
   ),
+  Effect.provide(TestClock.layer()),
   Effect.runPromise,
 );
