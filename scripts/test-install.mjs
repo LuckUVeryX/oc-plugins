@@ -1,141 +1,248 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
-const policy = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-const env = { ...process.env };
-delete env.NODE_PATH;
-delete env.NODE_OPTIONS;
-delete env.BUN_OPTIONS;
-const temporary = await mkdtemp(
-  join(existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir(), "oc-plugins-install-"),
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { pipe } from "effect";
+import * as Arr from "effect/Array";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Record from "effect/Record";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+import * as Tuple from "effect/Tuple";
+
+import policy from "../package.json" with { type: "json" };
+
+const { forEach } = Effect;
+
+const root = Bun.fileURLToPath(new URL("../", import.meta.url));
+
+const Versions = Schema.Record(Schema.String, Schema.String);
+
+/** @typedef {string | ReadonlyArray<Target> | { readonly [key: string]: Target }} Target */
+
+/** @type {Schema.Codec<Target>} */
+const Target = Schema.Union([
+  Schema.String,
+  Schema.Array(Schema.suspend(() => Target)),
+  Schema.Record(
+    Schema.String,
+    Schema.suspend(() => Target),
+  ),
+]);
+
+const Manifest = Schema.Struct({
+  name: Schema.String,
+  version: Schema.String,
+  dependencies: Schema.optionalKey(Versions),
+  peerDependencies: Schema.optionalKey(Versions),
+  optionalDependencies: Schema.optionalKey(Versions),
+  devDependencies: Schema.optionalKey(Versions),
+  exports: Schema.optionalKey(Target),
+  bin: Schema.optionalKey(Target),
+});
+
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+
+const parseManifest = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.StructWithRest(Manifest, [Schema.Record(Schema.String, Schema.Json)]),
+  ),
 );
-const unscoped = /^(?:@[^/]+\/)?([^/]+)$/;
 
-function run(command, args, cwd, stage) {
-  const result = spawnSync(command, args, {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: 120_000,
+const isString = Schema.is(Schema.String);
+
+const isTargets = Schema.is(Schema.Array(Target));
+
+/**
+ * @param {Target} target
+ * @returns {string[]}
+ */
+const leaves = (target) =>
+  isString(target)
+    ? [target]
+    : pipe(isTargets(target) ? target : Record.values(target), Arr.flatMap(leaves));
+
+/** @type {ReadonlyMap<string, string>} */
+const pins = new Map(Record.toEntries(policy.devDependencies));
+
+const env = pipe(
+  process.env,
+  Record.filter((_, name) => !Arr.contains(["NODE_PATH", "NODE_OPTIONS", "BUN_OPTIONS"], name)),
+);
+
+const unscoped = /^(?:@[^/]+\/)?(?<name>[^/]+)$/u;
+
+const InstallError = Schema.TaggedStruct("Install.Verification", {
+  message: Schema.String,
+  cause: Schema.Unknown,
+});
+
+/** @type {<A>(stage: string, task: () => PromiseLike<A>) => Effect.Effect<A, typeof InstallError.Type>} */
+const io = (stage, task) =>
+  Effect.tryPromise({ try: task, catch: (cause) => InstallError.make({ message: stage, cause }) });
+
+/**
+ * @param {string} stage
+ * @param {string} cwd
+ * @param {string[]} command
+ */
+const run = (stage, cwd, command) =>
+  Effect.try({
+    try: () =>
+      Bun.spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe", timeout: 120_000 }),
+    catch: (cause) => InstallError.make({ message: stage, cause }),
+  }).pipe(
+    Effect.filterOrFail(
+      (result) => result.success,
+      (result) =>
+        InstallError.make({
+          message: `${stage}: ${Arr.join(command, " ")} exited ${result.exitCode}\n${result.stdout.toString()}${result.stderr.toString()}`,
+          cause: result.signalCode,
+        }),
+    ),
+    Effect.map((result) => result.stdout.toString()),
+  );
+
+const main = Effect.gen(function* main() {
+  const fs = yield* FileSystem.FileSystem;
+  const preferred = yield* fs.exists("/tmp/opencode");
+
+  const temporary = yield* fs.makeTempDirectoryScoped({
+    directory: preferred ? "/tmp/opencode" : tmpdir(),
+    prefix: "oc-plugins-install-",
   });
-  if (result.error || result.status !== 0) {
-    throw new Error(
-      `${stage}: ${command} ${args.join(" ")} exited ${result.status}\n${result.stdout ?? ""}${result.stderr ?? ""}`,
-      { cause: result.error },
-    );
-  }
-  return result.stdout;
-}
 
-function exportTargets(exports) {
-  if (exports === undefined) return [];
-  if (typeof exports === "string") return [exports];
-  assert(exports && typeof exports === "object", "Missing or unsupported exports");
-  return Object.values(exports).flatMap(exportTargets);
-}
+  assert.ok(!Str.startsWith(root)(temporary), "Consumers must be outside the workspace");
+  const base = `${root}packages`;
+  const entries = yield* fs.readDirectoryEntries(base);
 
-function binTargets(bin) {
-  if (typeof bin === "string") return [bin];
-  assert(bin && typeof bin === "object", "Unsupported bin");
-  return Object.values(bin);
-}
+  const names = pipe(
+    entries,
+    Arr.filter((entry) => entry.type === "Directory"),
+    Arr.map((entry) => entry.name),
+  );
 
-try {
-  assert(!temporary.startsWith(root), "Consumers must be outside the workspace");
-  const packages = [];
-  for (const entry of (await readdir(join(root, "packages"), { withFileTypes: true })).sort(
-    (a, b) => a.name.localeCompare(b.name),
-  )) {
-    if (!entry.isDirectory()) continue;
-    const directory = join(root, "packages", entry.name);
-    const manifest = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
-    assert.equal(unscoped.exec(manifest.name)?.[1], entry.name);
-    assert.equal(manifest.version, policy.version);
-    assert.deepEqual(
-      manifest.devDependencies ?? {},
-      {},
-      `${manifest.name}: leaf development tools`,
-    );
-    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-      for (const [name, version] of Object.entries(manifest[field] ?? {})) {
-        assert.match(version, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/, `${manifest.name}: ${name}`);
-        assert.equal(version, policy.devDependencies[name], `${manifest.name}: ${name} pin`);
-      }
-    }
-    const artifact = join(temporary, `${entry.name}.tgz`);
-    run(
-      process.execPath,
-      ["pm", "pack", "--ignore-scripts", "--filename", artifact],
-      directory,
-      `${manifest.name}: pack`,
-    );
-    const archive = await new Bun.Archive(await readFile(artifact)).files();
-    const entries = [...archive.keys()];
-    assert(
-      entries.every((name) => !/(^|\/)(node_modules|test|tests)(\/|$)/.test(name)),
-      `${manifest.name}: archive contains dependencies or tests`,
-    );
-    assert(archive.has("package/package.json"), `${manifest.name}: missing packed manifest`);
-    const packed = JSON.parse(await archive.get("package/package.json").text());
-    assert.deepEqual(packed, manifest, `${manifest.name}: pack rewrote the manifest`);
-    for (const target of exportTargets(manifest.exports)) {
-      assert(target.startsWith("./src/"), `${manifest.name}: export outside src`);
-      assert(entries.includes(`package/${target.slice(2)}`), `${manifest.name}: missing ${target}`);
-    }
-    for (const target of manifest.bin ? binTargets(manifest.bin) : []) {
-      assert(target.startsWith("./src/"), `${manifest.name}: bin outside src`);
-      assert(entries.includes(`package/${target.slice(2)}`), `${manifest.name}: missing ${target}`);
-    }
-    packages.push({ manifest, artifact, directory: entry.name });
-  }
-  assert(packages.length > 0, "No packages discovered");
+  const directories = Arr.sort(names, Str.Order);
 
-  for (const selection of [...packages.map((pkg) => [pkg]), packages]) {
-    const label = selection.length === 1 ? selection[0].directory : "combined";
-    const consumer = join(temporary, label);
-    await mkdir(consumer);
-    // OpenCode uses npm's resolver to install each plugin without preinstalled peers.
-    const plugin = selection.length === 1 && !selection[0].manifest.bin;
-    const dependencies = {};
-    for (const { manifest, artifact } of selection) {
-      if (!plugin) Object.assign(dependencies, manifest.peerDependencies);
-      dependencies[manifest.name] = artifact;
-    }
-    await writeFile(
-      join(consumer, "package.json"),
-      JSON.stringify({ private: true, type: "module", dependencies }),
-    );
-    await copyFile(
-      new URL("./fixtures/install-consumer.mjs", import.meta.url),
-      join(consumer, "verify.mjs"),
-    );
-    await copyFile(
-      new URL("./fixtures/lark-sdk-preload.mjs", import.meta.url),
-      join(consumer, "lark-sdk-preload.mjs"),
-    );
-    await writeFile(
-      join(consumer, "expected.json"),
-      JSON.stringify({
-        packages: selection.map(({ manifest }) => manifest),
-        versions: policy.devDependencies,
+  const packages = yield* forEach(
+    directories,
+    (entry) =>
+      Effect.gen(function* pack() {
+        const directory = `${base}/${entry}`;
+        const text = yield* fs.readFileString(`${directory}/package.json`);
+        const manifest = yield* parseManifest(text);
+        assert.equal(unscoped.exec(manifest.name)?.groups?.["name"], entry);
+        assert.equal(manifest.version, policy.version);
+        assert.deepEqual(
+          manifest.devDependencies ?? {},
+          {},
+          `${manifest.name}: leaf development tools`,
+        );
+
+        for (const versions of [
+          manifest.dependencies,
+          manifest.peerDependencies,
+          manifest.optionalDependencies,
+        ]) {
+          for (const [name, version] of Record.toEntries(versions ?? {})) {
+            assert.match(version, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u, `${manifest.name}: ${name}`);
+            assert.equal(version, pins.get(name), `${manifest.name}: ${name} pin`);
+          }
+        }
+
+        const artifact = `${temporary}/${entry}.tgz`;
+        yield* run(`${manifest.name}: pack`, directory, [
+          process.execPath,
+          "pm",
+          "pack",
+          "--ignore-scripts",
+          "--filename",
+          artifact,
+        ]);
+        const bytes = yield* fs.readFile(artifact);
+        const archive = yield* io(artifact, () => new Bun.Archive(bytes).files());
+        assert.ok(
+          pipe(
+            [...archive.keys()],
+            Arr.every((name) => !/(?:^|\/)(?:node_modules|test|tests)(?:\/|$)/u.test(name)),
+          ),
+          `${manifest.name}: archive contains dependencies or tests`,
+        );
+        const packed = archive.get("package/package.json");
+        assert.ok(packed !== undefined, `${manifest.name}: missing packed manifest`);
+        const packedText = yield* io(artifact, () => packed.text());
+        const packedManifest = yield* parseManifest(packedText);
+        assert.deepEqual(packedManifest, manifest, `${manifest.name}: pack rewrote the manifest`);
+
+        for (const target of leaves([manifest.exports ?? [], manifest.bin ?? []])) {
+          assert.ok(
+            Str.startsWith("./src/")(target),
+            `${manifest.name}: export or bin outside src`,
+          );
+          assert.ok(
+            archive.has(`package/${Str.slice(2)(target)}`),
+            `${manifest.name}: missing ${target}`,
+          );
+        }
+
+        return { manifest, artifact, label: entry };
       }),
+    { concurrency: 1 },
+  );
+
+  assert.ok(Arr.isArrayNonEmpty(packages), "No packages discovered");
+
+  const selections = [
+    ...pipe(
+      packages,
+      Arr.map((pkg) => ({ label: pkg.label, selection: Arr.of(pkg) })),
+    ),
+    { label: "combined", selection: packages },
+  ];
+
+  for (const { label, selection } of selections) {
+    const consumer = `${temporary}/${label}`;
+    const plugin = selection.length === 1 && selection[0].manifest.bin === undefined;
+
+    const dependencies = pipe(
+      selection,
+      Arr.flatMap(({ manifest, artifact }) => [
+        ...(plugin ? [] : Record.toEntries(manifest.peerDependencies ?? {})),
+        Tuple.make(manifest.name, artifact),
+      ]),
+      Record.fromEntries,
     );
-    run(
+
+    const consumerManifest = yield* encodeJson({ private: true, type: "module", dependencies });
+
+    const expected = yield* encodeJson({
+      packages: pipe(
+        selection,
+        Arr.map(({ manifest }) => manifest),
+      ),
+      versions: policy.devDependencies,
+    });
+
+    yield* fs.makeDirectory(consumer);
+    yield* fs.writeFileString(`${consumer}/package.json`, consumerManifest);
+    yield* fs.writeFileString(`${consumer}/expected.json`, expected);
+    yield* fs.copyFile(
+      `${import.meta.dir}/fixtures/install-consumer.mjs`,
+      `${consumer}/verify.mjs`,
+    );
+    yield* run(`${label}: install`, consumer, [
       plugin ? "npm" : process.execPath,
-      ["install", "--ignore-scripts", "--no-audit"],
-      consumer,
-      `${label}: install`,
-    );
-    const output = run(process.execPath, ["verify.mjs"], consumer, `${label}: behavior`);
-    console.log(`PASS ${label}\n${output.trim()}`);
+      "install",
+      "--ignore-scripts",
+      "--no-audit",
+    ]);
+    const output = yield* run(`${label}: behavior`, consumer, [process.execPath, "verify.mjs"]);
+    yield* Console.log(`PASS ${label}\n${Str.trim(output)}`);
   }
-  console.log("PASS independent and combined packed consumers");
-} finally {
-  await rm(temporary, { recursive: true, force: true });
-}
+
+  yield* Console.log("PASS independent and combined packed consumers");
+});
+
+await main.pipe(Effect.scoped, Effect.provide(BunFileSystem.layer), Effect.runPromise);

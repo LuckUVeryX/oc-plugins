@@ -1,64 +1,171 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
-import { join, basename } from "node:path";
-import { fileURLToPath } from "node:url";
+import * as Array from "effect/Array";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as Record from "effect/Record";
+import * as Schema from "effect/Schema";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
-const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-const exactVersion = /^(?:npm:[\w.-]+@)?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const Dependencies = Schema.Record(Schema.String, Schema.mutableKey(Schema.String)).pipe(
+  Schema.optionalKey,
+);
+
+const groups = {
+  dependencies: Dependencies,
+  peerDependencies: Dependencies,
+  devDependencies: Dependencies,
+  optionalDependencies: Dependencies,
+};
+
+const Manifest = Schema.StructWithRest(
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    version: Schema.String.pipe(Schema.mutableKey),
+    ...groups,
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+
+const decode = Schema.decodeEffect(Schema.fromJsonString(Manifest));
+
+const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.JsonObject, { space: 2 }));
+
+const MetadataError = Schema.TaggedStruct("Metadata.Error", { message: Schema.String });
+
+/** @param {string} message */
+const invalid = (message) => MetadataError.make({ message });
+
+/** @param {unknown} cause */
+const ioError = (cause) => invalid(String(cause));
+
+const root = Bun.fileURLToPath(new URL("..", import.meta.url));
+
+const readManifest = Effect.fnUntraced(function* readManifest(directory = root) {
+  const filename = `${directory}package.json`;
+  const source = yield* Effect.tryPromise({ try: () => Bun.file(filename).text(), catch: ioError });
+  const fields = yield* decode(source);
+
+  return { filename, fields, name: fields.name, version: fields.version };
+});
+
+const ExactVersion = Schema.String.check(
+  Schema.isPattern(/^(?:npm:[\w.-]+@)?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u),
+).pipe(Schema.brand("Package.ExactVersion"));
+
+const parseVersion = Schema.decodeEffect(ExactVersion);
+
 const write = process.argv.includes("--write");
-const groups = ["dependencies", "peerDependencies", "devDependencies", "optionalDependencies"];
-const changes = [];
-const updates = [];
-const unscoped = /^(?:@[^/]+\/)?([^/]+)$/;
 
-if (process.argv.slice(2).some((arg) => arg !== "--write")) {
-  throw new Error("Usage: bun scripts/metadata.mjs [--write]");
-}
-for (const [name, version] of Object.entries({
-  [manifest.name]: manifest.version,
-  ...manifest.devDependencies,
-})) {
-  if (!exactVersion.test(version))
-    throw new Error(`${name} needs an exact version, got ${version}`);
-}
+const main = Effect.gen(function* main() {
+  const manifest = yield* readManifest();
+  const changes = [];
 
-for (const entry of await readdir(join(root, "packages"), { withFileTypes: true })) {
-  if (!entry.isDirectory()) continue;
-  const directory = join(root, "packages", entry.name);
-  const filename = join(directory, "package.json");
-  const pkg = JSON.parse(await readFile(filename, "utf8"));
-  if (unscoped.exec(pkg.name)?.[1] !== basename(directory)) {
-    throw new Error(`${filename}: package name must match its directory`);
+  const updates = [];
+
+  const unscoped = /^(?:@[^/]+\/)?(?<name>[^/]+)$/u;
+
+  if (Array.some(Array.drop(process.argv, 2), (arg) => arg !== "--write")) {
+    return yield* Effect.fail(invalid("Usage: bun scripts/metadata.mjs [--write]"));
   }
-  let changed = false;
-  if (pkg.version !== manifest.version) {
-    changes.push(`${pkg.name}: version ${pkg.version} -> ${manifest.version}`);
-    pkg.version = manifest.version;
-    changed = true;
+
+  const { devDependencies } = manifest.fields;
+
+  /** @param {string} value */
+  const requireVersion = (value, name = manifest.name) =>
+    parseVersion(value).pipe(
+      Effect.mapError(() => invalid(`${name} needs an exact version, got ${value}`)),
+    );
+
+  const rootVersion = yield* requireVersion(manifest.version);
+
+  /** @type {Map<string, typeof ExactVersion.Type>} */
+  const versions = new Map();
+
+  for (const [name, version] of Record.toEntries(devDependencies ?? {})) {
+    const exact = yield* requireVersion(version, name);
+    versions.set(name, exact);
   }
-  for (const group of groups) {
-    for (const [name, version] of Object.entries(pkg[group] ?? {})) {
-      const expected = manifest.devDependencies[name];
-      if (expected === undefined) throw new Error(`${pkg.name}: ${name} has no root version`);
-      if (version === expected) continue;
-      changes.push(`${pkg.name}: ${group}.${name} ${version} -> ${expected}`);
-      pkg[group][name] = expected;
+
+  const entries = yield* Effect.try({
+    try: () =>
+      Array.fromIterable(
+        new Bun.Glob("*/").scanSync({
+          cwd: `${root}packages`,
+          onlyFiles: false,
+          dot: true,
+          followSymlinks: false,
+        }),
+      ),
+    catch: ioError,
+  });
+
+  for (const entry of entries) {
+    const directory = `${root}packages/${entry}/`;
+
+    const {
+      filename,
+      fields,
+      name: packageName,
+      version: packageVersion,
+    } = yield* readManifest(directory);
+
+    if (unscoped.exec(packageName)?.groups?.["name"] !== entry) {
+      return yield* Effect.fail(invalid(`${filename}: package name must match its directory`));
+    }
+
+    let changed = false;
+
+    if (packageVersion !== rootVersion) {
+      changes.push(`${packageName}: version ${packageVersion} -> ${rootVersion}`);
+      fields.version = rootVersion;
       changed = true;
     }
-  }
-  if (changed) updates.push({ filename, pkg });
-}
 
-if (changes.length === 0) {
-  console.log("Package versions and dependencies match the root manifest.");
-} else if (write) {
-  for (const { filename, pkg } of updates) {
-    await writeFile(filename, `${JSON.stringify(pkg, null, 2)}\n`);
+    for (const group of Record.keys(groups)) {
+      const dependencies = fields[group];
+
+      if (dependencies === undefined) {
+        continue;
+      }
+
+      for (const [name, version] of Record.toEntries(dependencies)) {
+        const expected = versions.get(name);
+
+        if (expected === undefined) {
+          return yield* Effect.fail(invalid(`${packageName}: ${name} has no root version`));
+        }
+
+        if (version === expected) {
+          continue;
+        }
+
+        changes.push(`${packageName}: ${group}.${name} ${version} -> ${expected}`);
+        dependencies[name] = expected;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      updates.push({ filename, pkg: fields });
+    }
   }
-  console.log(changes.join("\n"));
-} else {
-  console.error(
-    `${changes.join("\n")}\nRun bun run sync:metadata to update the package manifests.`,
-  );
+
+  if (changes.length === 0) {
+    return yield* Console.log("Package versions and dependencies match the root manifest.");
+  }
+
+  if (write) {
+    for (const { filename, pkg } of updates) {
+      const content = yield* encode(pkg);
+      yield* Effect.tryPromise({ try: () => Bun.write(filename, `${content}\n`), catch: ioError });
+    }
+
+    return yield* Console.log(Array.join(changes, "\n"));
+  }
+
   process.exitCode = 1;
-}
+
+  return yield* Console.error(
+    `${Array.join(changes, "\n")}\nRun bun run sync:metadata to update the package manifests.`,
+  );
+});
+
+await Effect.runPromise(main);
