@@ -1,6 +1,11 @@
 import { Plugin } from "@opencode/plugin/effect";
 import type { SessionID } from "@opencode/schema/session-id";
-import { Duration, Effect, FiberMap, HashMap, Option, Ref, Schema, Scope, Stream } from "effect";
+import { Duration, Effect, Fiber, Schema, Scope, Stream } from "effect";
+
+type SessionState =
+  | { kind: "eligible" }
+  | { kind: "scheduled"; timer: Fiber.Fiber<void> }
+  | { kind: "compacting" };
 
 const Options = Schema.Struct({
   idleMinutes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
@@ -21,37 +26,36 @@ export default Plugin.define({
       const options: Options = yield* Schema.decodeEffect(Options)(rawOptions).pipe(Effect.orDie);
       const pluginScope = yield* Scope.Scope;
 
-      const sessions = yield* Ref.make(HashMap.empty<SessionID, "eligible" | "compacting">());
-      const timers = yield* FiberMap.make<SessionID>();
+      const sessions = new Map<SessionID, SessionState>();
 
-      const canCompact = (sessionID: SessionID) =>
-        Effect.map(Ref.get(sessions), (states) =>
-          Option.contains(HashMap.get(states, sessionID), "eligible"),
-        );
+      const cancel = Effect.fnUntraced(function* (sessionID: SessionID) {
+        const state = sessions.get(sessionID);
+        if (state?.kind !== "scheduled") return;
+        sessions.set(sessionID, { kind: "eligible" });
+        yield* Fiber.interrupt(state.timer);
+      });
 
       const schedule = Effect.fn("oc-idle.schedule")(function* (sessionID: SessionID) {
-        yield* FiberMap.remove(timers, sessionID);
-        if (!(yield* canCompact(sessionID))) return;
-        yield* FiberMap.run(
-          timers,
-          sessionID,
-          Effect.gen(function* () {
-            if (!(yield* canCompact(sessionID))) return;
-            const session = yield* ctx.session.get({ sessionID });
-            if (session.parentID) return;
+        yield* cancel(sessionID);
+        if (sessions.get(sessionID)?.kind !== "eligible") return;
+        const timer = yield* Effect.gen(function* () {
+          yield* Effect.sleep(Duration.minutes(options.idleMinutes));
+          const session = yield* ctx.session.get({ sessionID });
+          if (session.parentID || sessions.get(sessionID)?.kind !== "scheduled") return;
 
-            const claimed = yield* Ref.modify(sessions, (states) =>
-              Option.contains(HashMap.get(states, sessionID), "eligible")
-                ? [true, HashMap.remove(states, sessionID)]
-                : [false, states],
-            );
-            if (claimed) yield* ctx.session.compact({ sessionID });
-          }).pipe(
-            Effect.catch((e) => Effect.logError("oc-idle compaction failed", { sessionID, e })),
-            Effect.forkIn(pluginScope),
-            Effect.delay(Duration.minutes(options.idleMinutes)),
-          ),
+          // Once admitted, only plugin shutdown can interrupt the request.
+          sessions.delete(sessionID);
+          yield* ctx.session.compact({ sessionID });
+        }).pipe(
+          Effect.catch((e) => Effect.logError("oc-idle compaction failed", { sessionID, e })),
+          Effect.forkIn(pluginScope),
         );
+        sessions.set(sessionID, { kind: "scheduled", timer });
+        timer.addObserver(() => {
+          const state = sessions.get(sessionID);
+          if (state?.kind === "scheduled" && state.timer === timer)
+            sessions.set(sessionID, { kind: "eligible" });
+        });
       });
 
       yield* ctx.event
@@ -70,42 +74,43 @@ export default Plugin.define({
           ],
         })
         .pipe(
-          Stream.runForEach((event) => {
-            const { sessionID } = event.data;
-            switch (event.type) {
-              case "session.step.ended": {
-                const { input, output, cache } = event.data.tokens;
-                const total = input + output + cache.read + cache.write;
-                return Ref.update(sessions, (states) => {
-                  if (Option.contains(HashMap.get(states, sessionID), "compacting")) return states;
-                  return total > options.minTokens
-                    ? HashMap.set(states, sessionID, "eligible")
-                    : HashMap.remove(states, sessionID);
-                });
+          Stream.runForEach(
+            Effect.fnUntraced(function* (event) {
+              const { sessionID } = event.data;
+              switch (event.type) {
+                case "session.step.ended": {
+                  const { input, output, cache } = event.data.tokens;
+                  const total = input + output + cache.read + cache.write;
+                  const state = sessions.get(sessionID);
+                  if (state?.kind === "compacting") return;
+                  if (total > options.minTokens) {
+                    if (!state) sessions.set(sessionID, { kind: "eligible" });
+                  } else {
+                    yield* cancel(sessionID);
+                    sessions.delete(sessionID);
+                  }
+                  return;
+                }
+                case "session.execution.succeeded":
+                case "session.execution.failed":
+                case "session.execution.interrupted":
+                  return yield* schedule(sessionID);
+                case "session.inbox.enqueued":
+                case "session.execution.started":
+                  return yield* cancel(sessionID);
+                case "session.compaction.started":
+                  yield* cancel(sessionID);
+                  sessions.set(sessionID, { kind: "compacting" });
+                  return;
+                case "session.compaction.ended":
+                case "session.compaction.failed":
+                case "session.deleted":
+                  yield* cancel(sessionID);
+                  sessions.delete(sessionID);
+                  return;
               }
-              case "session.execution.succeeded":
-              case "session.execution.failed":
-              case "session.execution.interrupted":
-                return schedule(sessionID);
-              case "session.inbox.enqueued":
-              case "session.execution.started":
-                return FiberMap.remove(timers, sessionID);
-              case "session.compaction.started":
-                return Effect.gen(function* () {
-                  yield* FiberMap.remove(timers, sessionID);
-                  yield* Ref.update(sessions, (states) =>
-                    HashMap.set(states, sessionID, "compacting"),
-                  );
-                });
-              case "session.compaction.ended":
-              case "session.compaction.failed":
-              case "session.deleted":
-                return Effect.gen(function* () {
-                  yield* Ref.update(sessions, HashMap.remove(sessionID));
-                  yield* FiberMap.remove(timers, sessionID);
-                });
-            }
-          }),
+            }),
+          ),
           Effect.catch((e) => Effect.logError("oc-idle event listener stopped", { e })),
           Effect.forkScoped(),
         );

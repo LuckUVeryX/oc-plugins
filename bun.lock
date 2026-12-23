@@ -52,14 +52,6 @@
         "socket.io-client": "4.8.4",
       },
     },
-    "packages/oc-fallback": {
-      "name": "oc-fallback",
-      "version": "0.2.4",
-      "peerDependencies": {
-        "@opencode/plugin": "2.6.4",
-        "effect": "4.1.0",
-      },
-    },
     "packages/oc-idle": {
       "name": "oc-idle",
       "version": "0.2.4",
@@ -896,8 +888,6 @@
     "object-inspect": ["object-inspect@1.13.4", "", {}, "sha512-W67iLl4J2EXEGTbfeHCffrjDfitvLANg0UlX3wFUUSTx92KXRFegMHUVgSqE+wvhAbi4WqjGg9czysTV2Epbew=="],
 
     "obug": ["obug@3.0.0", "", {}, "sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw=="],
-
-    "oc-fallback": ["oc-fallback@workspace:packages/oc-fallback"],
 
     "oc-idle": ["oc-idle@workspace:packages/oc-idle"],
 
