@@ -12,13 +12,9 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import * as Tuple from "effect/Tuple";
 
-import policy from "../package.json" with { type: "json" };
+import { ManifestJson, root, workspace } from "./metadata.mjs";
 
 const { forEach } = Effect;
-
-const root = Bun.fileURLToPath(new URL("../", import.meta.url));
-
-const Versions = Schema.Record(Schema.String, Schema.String);
 
 /** @typedef {string | ReadonlyArray<Target> | { readonly [key: string]: Target }} Target */
 
@@ -32,24 +28,7 @@ const Target = Schema.Union([
   ),
 ]);
 
-const Manifest = Schema.Struct({
-  name: Schema.String,
-  version: Schema.String,
-  dependencies: Schema.optionalKey(Versions),
-  peerDependencies: Schema.optionalKey(Versions),
-  optionalDependencies: Schema.optionalKey(Versions),
-  devDependencies: Schema.optionalKey(Versions),
-  exports: Schema.optionalKey(Target),
-  bin: Schema.optionalKey(Target),
-});
-
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
-
-const parseManifest = Schema.decodeEffect(
-  Schema.fromJsonString(
-    Schema.StructWithRest(Manifest, [Schema.Record(Schema.String, Schema.Json)]),
-  ),
-);
 
 const isString = Schema.is(Schema.String);
 
@@ -64,15 +43,10 @@ const leaves = (target) =>
     ? [target]
     : pipe(isTargets(target) ? target : Record.values(target), Arr.flatMap(leaves));
 
-/** @type {ReadonlyMap<string, string>} */
-const pins = new Map(Record.toEntries(policy.devDependencies));
-
 const env = pipe(
   process.env,
   Record.filter((_, name) => !Arr.contains(["NODE_PATH", "NODE_OPTIONS", "BUN_OPTIONS"], name)),
 );
-
-const unscoped = /^(?:@[^/]+\/)?(?<name>[^/]+)$/u;
 
 const InstallError = Schema.TaggedStruct("Install.Verification", {
   message: Schema.String,
@@ -115,26 +89,13 @@ const main = Effect.gen(function* main() {
   });
 
   assert.ok(!Str.startsWith(root)(temporary), "Consumers must be outside the workspace");
-  const base = `${root}packages`;
-  const entries = yield* fs.readDirectoryEntries(base);
-
-  const names = pipe(
-    entries,
-    Arr.filter((entry) => entry.type === "Directory"),
-    Arr.map((entry) => entry.name),
-  );
-
-  const directories = Arr.sort(names, Str.Order);
+  const { packages: entries, rootVersion, versions: pins } = yield* workspace;
 
   const packages = yield* forEach(
-    directories,
-    (entry) =>
+    entries,
+    ({ manifest, directory, label }) =>
       Effect.gen(function* pack() {
-        const directory = `${base}/${entry}`;
-        const text = yield* fs.readFileString(`${directory}/package.json`);
-        const manifest = yield* parseManifest(text);
-        assert.equal(unscoped.exec(manifest.name)?.groups?.["name"], entry);
-        assert.equal(manifest.version, policy.version);
+        assert.equal(manifest.version, rootVersion);
         assert.deepEqual(
           manifest.devDependencies ?? {},
           {},
@@ -152,7 +113,7 @@ const main = Effect.gen(function* main() {
           }
         }
 
-        const artifact = `${temporary}/${entry}.tgz`;
+        const artifact = `${temporary}/${label}.tgz`;
         yield* run(`${manifest.name}: pack`, directory, [
           process.execPath,
           "pm",
@@ -173,10 +134,17 @@ const main = Effect.gen(function* main() {
         const packed = archive.get("package/package.json");
         assert.ok(packed !== undefined, `${manifest.name}: missing packed manifest`);
         const packedText = yield* io(artifact, () => packed.text());
-        const packedManifest = yield* parseManifest(packedText);
+        const packedManifest = yield* Schema.decodeEffect(ManifestJson)(packedText);
         assert.deepEqual(packedManifest, manifest, `${manifest.name}: pack rewrote the manifest`);
 
-        for (const target of leaves([manifest.exports ?? [], manifest.bin ?? []])) {
+        const targets = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            exports: Schema.optionalKey(Target),
+            bin: Schema.optionalKey(Target),
+          }),
+        )(manifest);
+
+        for (const target of leaves([targets.exports ?? [], targets.bin ?? []])) {
           assert.ok(
             Str.startsWith("./src/")(target),
             `${manifest.name}: export or bin outside src`,
@@ -187,7 +155,7 @@ const main = Effect.gen(function* main() {
           );
         }
 
-        return { manifest, artifact, label: entry };
+        return { manifest, artifact, label };
       }),
     { concurrency: 1 },
   );
@@ -204,7 +172,7 @@ const main = Effect.gen(function* main() {
 
   for (const { label, selection } of selections) {
     const consumer = `${temporary}/${label}`;
-    const plugin = selection.length === 1 && selection[0].manifest.bin === undefined;
+    const plugin = selection.length === 1 && selection[0].manifest["bin"] === undefined;
 
     const dependencies = pipe(
       selection,
@@ -222,7 +190,7 @@ const main = Effect.gen(function* main() {
         selection,
         Arr.map(({ manifest }) => manifest),
       ),
-      versions: policy.devDependencies,
+      versions: Record.fromEntries(pins),
     });
 
     yield* fs.makeDirectory(consumer);
