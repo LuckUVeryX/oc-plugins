@@ -194,40 +194,6 @@ for (const manifest of expected.packages) {
     await import(subpath === "." ? manifest.name : manifest.name + subpath.slice(1));
   }
 
-  if (manifest.name === "oc-fallback") {
-    const model = { providerID: "a", id: "b", variant: "high" };
-    const hooks = new Map();
-    const switched = [];
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          yield* plugin.effect({
-            options: { fallbacks: { "a/b": "c/d" } },
-            session: {
-              hook: (name, handler) => Effect.sync(() => hooks.set(name, handler)),
-              switchModel: (request) => Effect.sync(() => switched.push(request)),
-            },
-          });
-          yield* hooks.get("model.request")({ sessionID: "ses_test", kind: "primary", model });
-          const event = {
-            sessionID: "ses_test",
-            model,
-            error: { type: "provider.free-limit" },
-          };
-          yield* hooks.get("retry")(event);
-          assert.deepEqual(event.decision, { retry: true, delay: 0 });
-          assert.deepEqual(switched, [
-            {
-              sessionID: "ses_test",
-              model: { providerID: "c", id: "d", variant: "high" },
-            },
-          ]);
-        }),
-      ),
-    );
-    console.log("primary retry hook, variant, and switch passed");
-  }
-
   if (manifest.name === "oc-idle") {
     const finished = (sessionID, input) => [
       {

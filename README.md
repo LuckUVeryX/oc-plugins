@@ -2,22 +2,20 @@
 
 OpenCode plugins and a standalone events MCP server for Lark, GitLab, and Codemagic in one Bun workspace.
 
-| Package                                       | Purpose                                                            |
-| --------------------------------------------- | ------------------------------------------------------------------ |
-| [oc-fallback](packages/oc-fallback/README.md) | Switch models when a primary request hits the free limit           |
-| [oc-idle](packages/oc-idle/README.md)         | Compact large sessions after an idle period                        |
-| [oc-watches](packages/oc-watches/README.md)   | See active watches in the OpenCode terminal sidebar                |
-| [events-mcp](packages/events-mcp/README.md)   | Wake sessions on Lark, GitLab, and Codemagic events over MCP stdio |
+| Package                                     | Purpose                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| [oc-idle](packages/oc-idle/README.md)       | Compact large sessions after an idle period                        |
+| [oc-watches](packages/oc-watches/README.md) | See active watches in the OpenCode terminal sidebar                |
+| [events-mcp](packages/events-mcp/README.md) | Wake sessions on Lark, GitLab, and Codemagic events over MCP stdio |
 
 Tested with the OpenCode 2.4.1 SDK and Effect 4.1.0. No build step is required.
 Keep Effect aligned with the `@opencode/client` peer version so OpenCode can install the plugins outside this workspace.
 
 ## Install
 
-Install the plugins you want:
+Install the idle compaction plugin:
 
 ```sh
-opencode plugin add 'github:LuckUVeryX/oc-plugins#main::path:packages/oc-fallback'
 opencode plugin add 'github:LuckUVeryX/oc-plugins#main::path:packages/oc-idle'
 ```
 
