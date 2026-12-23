@@ -14,21 +14,26 @@ const decodeAutomationList = Schema.decodeUnknownEffect(
   Schema.Array(Schema.toEncoded(Automation.Info)),
 );
 type AutomationRow = typeof Automation.Info.Encoded;
+type SessionTree = readonly [root: string, ...descendants: string[]];
+type WatchRow = { name: string } & (
+  | { marker: "●"; detail: string | undefined }
+  | { marker: "↻" | "▦"; detail: string }
+);
 type WatchList =
   | { kind: "loading" }
   | { kind: "unavailable" }
   | { kind: "ready"; watches: readonly AutomationRow[] }
   | { kind: "incompatible"; detail: string };
 
-function sameIDs(a: readonly string[], b: readonly string[]) {
-  return a.length === b.length && a.every((id, index) => id === b[index]);
+function sameIDs(a: SessionTree | undefined, b: SessionTree) {
+  return a?.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 /** The session first, then the subagent sessions under it that the TUI has loaded. */
 function useSessionTree(sessionID: () => string) {
   const context = usePlugin();
   return createMemo(
-    () => {
+    (): SessionTree => {
       const root = sessionID();
       const under = (id: string): boolean => {
         const parent = context.data.session.get(id)?.parentID;
@@ -36,12 +41,12 @@ function useSessionTree(sessionID: () => string) {
       };
       return [root, ...context.data.session.family(root).filter(under)];
     },
-    [],
+    undefined,
     { equals: sameIDs },
   );
 }
 
-function useWatches(sessionIDs: () => string[]) {
+function useWatches(sessionIDs: () => SessionTree) {
   const context = usePlugin();
   const [result, setResult] = createSignal<WatchList>({ kind: "loading" });
 
@@ -98,7 +103,7 @@ const expiryTime = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
 });
 
-function toRow({ name, expires, status, trigger }: AutomationRow, now: number) {
+function toRow({ name, expires, status, trigger }: AutomationRow, now: number): WatchRow[] {
   if (status !== "active" || (expires !== undefined && expires <= now)) return [];
   switch (trigger.type) {
     case "at":
