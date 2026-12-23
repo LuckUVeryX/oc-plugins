@@ -16,7 +16,7 @@ The agent and every watch's code can read GitLab, Lark, and Codemagic through `g
 - Ask for a Lark resource the same way with `tools.lark.get({ path, query })`.
 - The tools appear in the session's tool list as `gitlab_get` and `lark_get` next to `watches` and `unwatch` in Claude Code and Codex.
 
-## Driving it with mcp-client.mjs
+## Driving it with mcp-client.ts
 
 Preconditions:
 
@@ -24,7 +24,7 @@ Preconditions:
 - `VERIFY_GITLAB_PROJECT` names the project the token can read.
 - For the Lark leg, `VERIFY_LARK_APP_ID`, `VERIFY_LARK_APP_SECRET`, and `VERIFY_LARK_CHAT_ID` are set.
 
-- **GitLab user.** Run `bun scripts/mcp-client.mjs read-tools`. It calls `gitlab_get` with `{ "path": "/user" }` and prints `{ "id": <n>, "username": "...", "state": "active" }`. The username proves the token belongs to a real account.
+- **GitLab user.** Run `bun scripts/mcp-client.ts read-tools`. It calls `gitlab_get` with `{ "path": "/user" }` and prints `{ "id": <n>, "username": "...", "state": "active" }`. The username proves the token belongs to a real account.
 - **GitLab project.** The same command reads `/projects/<url encoded project>` and prints `path_with_namespace` equal to `$VERIFY_GITLAB_PROJECT` plus `default_branch`. A 401 or 404 fails the command.
 - **Lark chat.** With Lark variables set, it also calls `lark_get` with `{ "path": "/im/v1/chats/<chat id>" }` and prints `"lark": { "chat_mode": "p2p" }`. `lark_get` returns the envelope's `data` only, so there is no `code`. Any mode other than `p2p` fails the command. Without the variables the record has `"lark": null` and the command still passes the GitLab legs.
 - **Path rejection.** Call the tool with a query string and expect an error. From a session, ask the agent to call `gitlab_get` with `{ "path": "/user?x=1" }`; the tool answers with `Invalid GitLab REST path. Use a path relative to /api/v4, such as /projects/group%2Fproject/pipelines, without .., //, a query string or a fragment.`, not data. The [Claude Code channel](./claude-channel.md) recipe drives this step.

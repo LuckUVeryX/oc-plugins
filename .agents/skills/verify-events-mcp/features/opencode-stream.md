@@ -15,7 +15,7 @@ An OpenCode session lists the watchable events, arms one through the `events` MC
 - Ask the agent to call `opencode.list_mcp_events` with the server name, then `automation.create` with an event trigger and a code action.
 - Change a watched resource. OpenCode receives `notifications/events/event` on the same connection and starts a turn.
 
-## Driving it with mcp-client.mjs
+## Driving it with mcp-client.ts
 
 Preconditions:
 
@@ -23,8 +23,8 @@ Preconditions:
 - The run's hub directory exists; `run.sh init` created it.
 - No OpenCode TUI is launched. The client speaks the same MCP connection with the `opencode` harness.
 
-- **List the catalogue.** Run `bun scripts/mcp-client.mjs list`. It prints `protocol: 2026-07-28`, `events: 20`, `lark: 14`, `gitlab: 5`, `codemagic: 1`, and the tools `lark_get`, `gitlab_get`, `codemagic_get`, `codemagic_start`, `codemagic_cancel`, `codemagic_logs`, `codemagic_artifacts`, `decide`. It writes `opencode-list.json`.
-- **Arm, trigger, and wait.** Run `bun scripts/mcp-client.mjs watch --timeout 600 --trigger`. It arms the watch on `gitlab.ciPipelineStatusesUpdated` for `$VERIFY_GITLAB_PROJECT`, waits for `active`, creates one pipeline, and waits for the first event. For a pipeline triggered separately, omit `--trigger` and run `bun scripts/target.ts trigger` after the armed record appears.
+- **List the catalogue.** Run `bun scripts/mcp-client.ts list`. It prints `protocol: 2026-07-28`, `events: 20`, `lark: 14`, `gitlab: 5`, `codemagic: 1`, and the tools `lark_get`, `gitlab_get`, `codemagic_get`, `codemagic_start`, `codemagic_cancel`, `codemagic_logs`, `codemagic_artifacts`, `decide`. It writes `opencode-list.json`.
+- **Arm, trigger, and wait.** Run `bun scripts/mcp-client.ts watch --timeout 600 --trigger`. It arms the watch on `gitlab.ciPipelineStatusesUpdated` for `$VERIFY_GITLAB_PROJECT`, waits for `active`, creates one pipeline, and waits for the first event. For a pipeline triggered separately, omit `--trigger` and run `bun scripts/target.ts trigger` after the armed record appears.
 - **Armed output.** The command prints `{"armed": {"subscriptionId": <n>, ...}}` and writes `opencode-armed.json`. The subscription id is the `events/stream` request id.
 - **Wake output.** It prints `receivedAt` and an `event.data` whose `id` is `gid://gitlab/Ci::Pipeline/<id>` and writes `opencode-wake.json`. The exit code is 0 only when the event names the pipeline it triggered.
 - **Proof.** `opencode-wake.json` holds the subscription id, the `active` and `event` notification times, and the event id. With `--trigger`, the client writes the pipeline to `opencode-trigger.json`; compare `event.data.id` with its `id`. For a pipeline triggered separately, run `bun scripts/target.ts trigger | tee "$VERIFY_EVIDENCE/trigger.json"` and compare with that `id`.

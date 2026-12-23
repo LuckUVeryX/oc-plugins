@@ -16,7 +16,7 @@ Every harness session for this user connects to one hub, so one Lark WebSocket a
 - A second OpenCode, Claude Code, or Codex session on the same machine connects to the same hub without extra configuration.
 - Nothing in a session names the hub; the shared socket is `$EVENTS_MCP_HUB_DIR/run/hub.sock` for a run, or the user runtime directory in normal use.
 
-## Driving it with run.sh + mcp-client.mjs
+## Driving it with run.sh + mcp-client.ts
 
 Preconditions:
 
@@ -24,7 +24,7 @@ Preconditions:
 - The run is fresh (`run.sh init`), so no hub from an earlier command is serving.
 - The hub log does not exist yet, or you accept `reusedHub` in the output.
 
-- **Open two sessions.** Run `bun scripts/mcp-client.mjs hub --sessions 2`. It opens two stdio connections with the `opencode` harness against the run's hub, lists events in each, and writes `shared-hub.json`.
+- **Open two sessions.** Run `bun scripts/mcp-client.ts hub --sessions 2`. It opens two stdio connections with the `opencode` harness against the run's hub, lists events in each, and writes `shared-hub.json`.
 - **One process.** The output has `"hubPids": ["<pid>"]`, one element. Two pids, or a pid from another run's log, means sessions did not share a hub.
 - **Two live sessions.** The output has `"concurrent": 2` and two connection ids in `openConnections`. `opened` is larger because the client opens a short negotiation connection first; only the open set counts.
 - **Same catalogue.** Each entry in `sessions` reads `{"session": <n>, "events": 20}`.
