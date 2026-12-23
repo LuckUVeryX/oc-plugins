@@ -47,10 +47,8 @@ const ArgumentDef = Schema.Struct({
 });
 
 const FieldDefSchema = Schema.Struct({
-  name: Schema.String,
-  description: Schema.NullOr(Schema.String),
+  ...ArgumentDef.fields,
   args: Schema.Array(ArgumentDef),
-  type: TypeRefSchema,
 });
 
 type FieldDef = typeof FieldDefSchema.Type;
@@ -207,6 +205,12 @@ const allowed = pipe(
   Array.map((event) => event.field),
 );
 
+assert.equal(
+  new Set(allowed).size,
+  allowed.length,
+  "The GitLab generator allowlist has duplicate fields",
+);
+
 const child = (ref: TypeRef): TypeRef => {
   if (ref.ofType === null || ref.ofType === undefined) {
     throw new Error(`Missing ofType on ${ref.kind}`);
@@ -215,10 +219,7 @@ const child = (ref: TypeRef): TypeRef => {
   return ref.ofType;
 };
 
-interface NamedRef {
-  readonly kind: string;
-  readonly name: string;
-}
+type NamedRef = Pick<TypeDef, "kind" | "name">;
 
 const named = (ref: TypeRef): NamedRef => {
   if (ref.kind === "NON_NULL" || ref.kind === "LIST") {
@@ -232,8 +233,6 @@ const named = (ref: TypeRef): NamedRef => {
   return { kind: ref.kind, name: ref.name };
 };
 
-const isNonNull = (ref: TypeRef): boolean => ref.kind === "NON_NULL";
-
 const graphqlType = (ref: TypeRef): string => {
   if (ref.kind === "NON_NULL") {
     return `${graphqlType(child(ref))}!`;
@@ -243,11 +242,7 @@ const graphqlType = (ref: TypeRef): string => {
     return `[${graphqlType(child(ref))}]`;
   }
 
-  if (ref.name === null) {
-    throw new Error(`Missing name on ${ref.kind}`);
-  }
-
-  return ref.name;
+  return named(ref).name;
 };
 
 const fieldOf = (type: TypeDef, name: string): FieldDef => {
@@ -260,41 +255,7 @@ const fieldOf = (type: TypeDef, name: string): FieldDef => {
   return field.value;
 };
 
-const scalarField = (type: TypeDef, name: string): FieldDef => {
-  const field = fieldOf(type, name);
-
-  if (
-    pipe(
-      field.args,
-      Array.some((argument) => isNonNull(argument.type)),
-    )
-  ) {
-    throw new Error(`${type.name}.${name} requires arguments`);
-  }
-
-  const resolved = named(field.type);
-
-  if (resolved.kind !== "SCALAR" && resolved.kind !== "ENUM") {
-    throw new Error(`${type.name}.${name} is ${resolved.kind}, not a scalar or enum`);
-  }
-
-  return field;
-};
-
-const objectField = (type: TypeDef, name: string) => {
-  const field = fieldOf(type, name);
-  const resolved = named(field.type);
-
-  if (resolved.kind !== "OBJECT" && resolved.kind !== "INTERFACE") {
-    throw new Error(`${type.name}.${name} is ${resolved.kind}, not an object or interface`);
-  }
-
-  return { field, name: resolved.name };
-};
-
-const propertySchema = (ref: TypeRef, types: (name: string) => TypeDef): JsonObject => {
-  const resolved = named(ref);
-
+const propertySchema = (resolved: NamedRef, types: (name: string) => TypeDef): JsonObject => {
   if (resolved.kind === "ENUM") {
     const definition = types(resolved.name);
 
@@ -345,74 +306,64 @@ const propertySchema = (ref: TypeRef, types: (name: string) => TypeDef): JsonObj
   }
 };
 
-const selectionText = (selection: Selection): string =>
-  Array.join(
-    [
-      ...selection.scalars,
-      ...pipe(
-        Record.toEntries(selection.objects),
-        Array.map(([name, scalars]) => `${name} { ${Array.join(scalars, " ")} }`),
-      ),
-    ],
-    " ",
-  );
+interface Selected {
+  readonly text: string;
+  readonly payload: JsonObject;
+}
 
-type Property = readonly [name: string, field: FieldDef, schema: Json];
-
-const objectSchema = (properties: readonly Property[]): JsonObject => {
-  const base = {
-    type: "object",
-    properties: Record.fromEntries(
-      pipe(
-        properties,
-        Array.map(([name, , schema]): [string, Json] => [name, schema]),
-      ),
-    ),
-  };
-
-  const required = pipe(
-    properties,
-    Array.filter(([, field]) => isNonNull(field.type)),
-    Array.map(([name]) => name),
-  );
-
-  return required.length === 0 ? base : { ...base, required };
-};
-
-const scalarProperties = (
+const select = (
   type: TypeDef,
-  names: readonly string[],
+  { scalars, objects }: Selection,
   types: (name: string) => TypeDef,
-): Property[] =>
-  pipe(
-    names,
-    Array.map((name): Property => {
-      const field = scalarField(type, name);
+): Selected => {
+  const properties: Record<string, Json> = {};
+  const required: string[] = [];
+  const fields: string[] = [];
 
-      return [name, field, propertySchema(field.type, types)];
-    }),
-  );
+  for (const name of [...scalars, ...Record.keys(objects)]) {
+    const field = fieldOf(type, name);
+    const resolved = named(field.type);
+    const children = Record.get(objects, name);
 
-const payloadSchema = (
-  selectionType: TypeDef,
-  selection: Selection,
-  types: (name: string) => TypeDef,
-): JsonObject =>
-  objectSchema([
-    ...scalarProperties(selectionType, selection.scalars, types),
-    ...pipe(
-      Record.toEntries(selection.objects),
-      Array.map(([name, children]): Property => {
-        const nested = objectField(selectionType, name);
+    if (field.type.kind === "NON_NULL") {
+      required.push(name);
+    }
 
-        return [
-          name,
-          nested.field,
-          objectSchema(scalarProperties(types(nested.name), children, types)),
-        ];
-      }),
-    ),
-  ]);
+    if (Option.isNone(children)) {
+      if (
+        pipe(
+          field.args,
+          Array.some((argument) => argument.type.kind === "NON_NULL"),
+        )
+      ) {
+        throw new Error(`${type.name}.${name} requires arguments`);
+      }
+
+      if (resolved.kind !== "SCALAR" && resolved.kind !== "ENUM") {
+        throw new Error(`${type.name}.${name} is ${resolved.kind}, not a scalar or enum`);
+      }
+
+      properties[name] = propertySchema(resolved, types);
+      fields.push(name);
+      continue;
+    }
+
+    if (resolved.kind !== "OBJECT" && resolved.kind !== "INTERFACE") {
+      throw new Error(`${type.name}.${name} is ${resolved.kind}, not an object or interface`);
+    }
+
+    const nested = select(types(resolved.name), { scalars: children.value, objects: {} }, types);
+    properties[name] = nested.payload;
+    fields.push(`${name} { ${nested.text} }`);
+  }
+
+  const base = { type: "object", properties };
+
+  return {
+    text: Array.join(fields, " "),
+    payload: required.length === 0 ? base : { ...base, required },
+  };
+};
 
 const parenthesized = (items: readonly string[]): string =>
   items.length === 0 ? "" : `(${Array.join(items, ", ")})`;
@@ -462,12 +413,6 @@ const generate = (envelope: typeof Envelope.Type) => {
 
   const subscription = types("Subscription");
 
-  assert.equal(
-    new Set(allowed).size,
-    allowed.length,
-    "The GitLab generator allowlist has duplicate fields",
-  );
-
   const events = pipe(
     EVENTS,
     Array.map((event) => {
@@ -483,13 +428,10 @@ const generate = (envelope: typeof Envelope.Type) => {
         throw new Error(`${event.field} returns ${returnType.name}, not ${event.selection}`);
       }
 
-      const selectionType = types(event.selection);
-      const inner = selectionText(selection);
+      const { text: inner, payload } = select(types(event.selection), selection, types);
 
       const selectionSet =
         event.fragment === true ? `... on ${event.selection} { ${inner} }` : inner;
-
-      const payload = payloadSchema(selectionType, selection, types);
 
       return {
         name: event.field,
