@@ -1,31 +1,8 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "moduleDetection": "force",
-    "verbatimModuleSyntax": true,
-    "allowImportingTsExtensions": true,
-    "erasableSyntaxOnly": true,
-    "noEmit": true,
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noImplicitOverride": true,
-    "skipLibCheck": true,
     "jsx": "preserve",
-    "jsxImportSource": "@opentui/solid",
-    "plugins": [
-      {
-        "name": "@effect/language-service",
-        "diagnosticSeverity": {
-          "unstableApiUsage": "off"
-        },
-        "ignoreEffectSuggestionsInTscExitCode": false
-      }
-    ]
+    "jsxImportSource": "@opentui/solid"
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"]
 }
